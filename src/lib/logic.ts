@@ -10,6 +10,8 @@ export const PRODUCTS = [
   "Paramount+",
   "Spotify",
   "Telegram Premium",
+  "Claude Pro",
+  "Chess.com",
 ] as const;
 
 export const TINT: Record<string, string> = {
@@ -21,6 +23,8 @@ export const TINT: Record<string, string> = {
   "Paramount+": "var(--sky)",
   Spotify: "var(--mint)",
   "Telegram Premium": "var(--sky)",
+  "Claude Pro": "var(--yellow)",
+  "Chess.com": "var(--mint)",
 };
 
 export const PAY_METHODS = ["BaridiMob", "CCP", "RedotPay", "Binance"];
