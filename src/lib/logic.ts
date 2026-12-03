@@ -12,6 +12,8 @@ export const PRODUCTS = [
   "Telegram Premium",
   "Claude Pro",
   "Chess.com",
+  "Google Gemini",
+  "Perplexity Pro",
 ] as const;
 
 export const TINT: Record<string, string> = {
@@ -25,6 +27,8 @@ export const TINT: Record<string, string> = {
   "Telegram Premium": "var(--sky)",
   "Claude Pro": "var(--yellow)",
   "Chess.com": "var(--mint)",
+  "Google Gemini": "var(--sky)",
+  "Perplexity Pro": "var(--lilac)",
 };
 
 export const PAY_METHODS = ["BaridiMob", "CCP", "RedotPay", "Binance"];
