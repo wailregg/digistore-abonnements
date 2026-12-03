@@ -49,6 +49,23 @@ describe("subscriptions", () => {
     const b = sub({ id: "b", end_date: "2026-12-01" });
     expect(currentSubs([a, b]).map((s) => s.id)).toEqual(["b"]);
   });
+  test("several profiles of the same product stay current together", () => {
+    const p1 = sub({ id: "p1", account_id: "acc8", profile: 3, start_date: "2026-12-02", end_date: "2027-01-01" });
+    const p2 = sub({ id: "p2", account_id: "acc3", profile: 1, start_date: "2026-12-02", end_date: "2027-01-01" });
+    const p3 = sub({ id: "p3", account_id: "acc3", profile: 2, start_date: "2026-12-02", end_date: "2027-01-01" });
+    expect(currentSubs([p1, p2, p3]).map((s) => s.id).sort()).toEqual(["p1", "p2", "p3"]);
+  });
+  test("a renewal replaces the old one, even in another slot", () => {
+    const old = sub({ id: "old", account_id: "acc1", profile: 2, start_date: "2026-10-28", end_date: "2026-11-27" });
+    const renewed = sub({ id: "new", account_id: "acc7", profile: 5, start_date: "2026-11-27", end_date: "2026-12-27" });
+    const other = sub({ id: "other", account_id: "acc2", profile: 4, start_date: "2026-11-02", end_date: "2026-12-02" });
+    expect(currentSubs([old, renewed, other]).map((s) => s.id).sort()).toEqual(["new", "other"]);
+  });
+  test("an edit or renewal of the same slot replaces it", () => {
+    const a = sub({ id: "a", account_id: "acc1", profile: 1, start_date: "2026-11-01", end_date: "2026-12-01", created_at: "2026-11-01T00:00:00Z" });
+    const b = sub({ id: "b", account_id: "acc1", profile: 1, start_date: "2026-11-20", end_date: "2026-12-20" });
+    expect(currentSubs([a, b]).map((s) => s.id)).toEqual(["b"]);
+  });
   test("multi-month clients on an account move every 30 days", () => {
     const s = sub({ months: 6, start_date: "2026-09-19", end_date: endFor("2026-09-19", 6), account_id: "acc" });
     expect(moveDue(s, "2026-11-18")).toEqual({ due: "2026-11-18", month: 3 });

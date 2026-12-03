@@ -76,15 +76,30 @@ export function daysLeft(s: Sub, now: string): number {
   return diffDays(now, s.end_date);
 }
 
-/** The newest subscription of each client for each product. Older ones are history. */
+/**
+ * The subscriptions that are still "live" for each client and product. A client can hold several
+ * profiles of the same product at once (one per account/profile slot), so a subscription only
+ * becomes history when another one of the same client and product replaces it:
+ * - it starts on or after this one's end (a renewal, or a later purchase), or
+ * - it sits in the same account and profile and is newer (a renewal or an edit of that slot).
+ */
 export function currentSubs(subs: Sub[]): Sub[] {
-  const best = new Map<string, Sub>();
+  const groups = new Map<string, Sub[]>();
   for (const s of subs) {
     const k = s.client_id + "|" + s.product;
-    const b = best.get(k);
-    if (!b || s.end_date > b.end_date || (s.end_date === b.end_date && s.created_at > b.created_at)) best.set(k, s);
+    const g = groups.get(k);
+    if (g) g.push(s);
+    else groups.set(k, [s]);
   }
-  return [...best.values()];
+  const newer = (t: Sub, s: Sub) =>
+    t.start_date > s.start_date ||
+    (t.start_date === s.start_date && (t.end_date > s.end_date || (t.end_date === s.end_date && t.created_at > s.created_at)));
+  const sameSlot = (t: Sub, s: Sub) => (t.account_id ?? "") === (s.account_id ?? "") && (t.profile ?? 0) === (s.profile ?? 0);
+  const out: Sub[] = [];
+  for (const g of groups.values())
+    for (const s of g)
+      if (!g.some((t) => t !== s && (t.start_date >= s.end_date || (sameSlot(t, s) && newer(t, s))))) out.push(s);
+  return out;
 }
 
 export function isActive(s: Sub, now: string): boolean {
