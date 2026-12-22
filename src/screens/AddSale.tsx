@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../lib/store";
-import { addDays, diffDays, endFor, fmtLong, fmtShort, monthsLabel, today } from "../lib/dates";
-import { PAY_METHODS, PRODUCTS, SOURCES, clientName, currentSubs, devicesUsed, fillTemplate, freeSlots, isActive, profileUse, uid } from "../lib/logic";
-import { displayPhone, normPhone } from "../lib/phone";
+import { addDays, daysLabel, diffDays, endFor, fmtLong, fmtShort, monthsLabel, today } from "../lib/dates";
+import { PAY_METHODS, PRODUCTS, SOURCES, accountEnded, accountLife, clientName, currentSubs, daysLeft, devicesUsed, fillTemplate, freeSlots, isActive, profileUse, renewalId, uid } from "../lib/logic";
+import { displayPhone, normPhone, samePhone } from "../lib/phone";
 import { contact } from "../lib/contact";
-import type { Client, Sub } from "../lib/types";
+import type { Account, Client, Sub } from "../lib/types";
 import { copyText, Icon, Seg } from "../ui";
 
-type Slot = { account_id: string | null; profile: number | null; label: string; sub: string; tag: string };
+// auto = may be preselected. A shared profile or an account that is over at the supplier is his own choice, never ours.
+type Slot = { account_id: string | null; profile: number | null; label: string; sub: string; tag: string; auto: boolean };
 
 export function AddSale({ query }: { query: URLSearchParams }) {
   const { data, add, update, toast } = useStore();
@@ -23,7 +24,7 @@ export function AddSale({ query }: { query: URLSearchParams }) {
     if (fixedClient) return fixedClient;
     const p = normPhone(phone);
     if (p.length < 4) return undefined;
-    return data.clients.find((c) => c.phone === p);
+    return data.clients.find((c) => samePhone(c.phone, p));
   }, [phone, fixedClient, data.clients]);
 
   const [name, setName] = useState<string | null>(null);
@@ -35,8 +36,11 @@ export function AddSale({ query }: { query: URLSearchParams }) {
     initialStart === now ? "today" : initialStart === addDays(now, -1) ? "yesterday" : "custom",
   );
   const [customDate, setCustomDate] = useState(initialStart);
+  const baseAccount = base?.account_id ? data.accounts.find((a) => a.id === base.account_id) : undefined;
+  // A renewal does not go back into an account that is over at the supplier.
+  const baseGone = !editSub && !!baseAccount && (baseAccount.archived || accountEnded(baseAccount, now));
   const [slotKey, setSlotKey] = useState<string | null>(
-    base ? `${base.account_id ?? ""}|${base.profile ?? ""}` : query.get("account") ? `${query.get("account")}|${query.get("profile") ?? ""}` : null,
+    base && baseGone ? null : base ? `${base.account_id ?? ""}|${base.profile ?? ""}` : query.get("account") ? `${query.get("account")}|${query.get("profile") ?? ""}` : null,
   );
   const [devices, setDevices] = useState(base?.devices ?? 1);
   const [pay, setPay] = useState(base?.pay_method || "BaridiMob");
@@ -70,16 +74,24 @@ export function AddSale({ query }: { query: URLSearchParams }) {
     if (accountsFor.length === 0) return [];
     const out: Slot[] = [];
     const accs = new Map(data.accounts.map((a) => [a.id, a]));
+    const life = (a: Account) => {
+      const l = accountLife(a, now);
+      return !l ? "" : l.left < 0 ? ` · كمّل عند المورّد ${fmtShort(l.end)}` : ` · ${l.left <= 1 ? "الحساب يكمّل " : ""}${daysLabel(l.left)}`;
+    };
     const same = base?.account_id ? base : knownCurrent?.account_id ? knownCurrent : undefined;
-    if (same?.account_id && accs.get(same.account_id)) {
-      out.push({
-        account_id: same.account_id,
-        profile: same.profile,
-        label: editSub ? "البلاصة تاعو دروك" : "نفس البروفايل تاعو",
-        sub: `${accs.get(same.account_id)!.label}${same.profile ? ` · بروفايل ${same.profile}` : ""}`,
-        tag: "مقترح",
-      });
-    }
+    const sameAccount = same?.account_id ? accs.get(same.account_id) : undefined;
+    const sameSlot = (auto: boolean, tag: string): Slot => ({
+      account_id: sameAccount!.id,
+      profile: same!.profile,
+      label: editSub ? "البلاصة تاعو دروك" : "نفس البروفايل تاعو",
+      sub: `${sameAccount!.label}${same!.profile ? ` · بروفايل ${same!.profile}` : ""}${life(sameAccount!)}`,
+      tag,
+      auto,
+    });
+    const sameUsable = !!sameAccount && (!!editSub || (!sameAccount.archived && !accountEnded(sameAccount, now)));
+    // A client far from his end who buys again most likely wants a second profile, not the same one.
+    const sameFirst = sameUsable && (!!base || daysLeft(same!, now) <= 7);
+    if (sameFirst) out.push(sameSlot(true, "مقترح"));
     const q = query.get("account");
     if (q && accs.get(q) && !out.some((o) => o.account_id === q && String(o.profile ?? "") === (query.get("profile") ?? ""))) {
       const qp = Number(query.get("profile")) || null;
@@ -88,8 +100,9 @@ export function AddSale({ query }: { query: URLSearchParams }) {
         account_id: q,
         profile: qp,
         label: "البروفايل اللي اخترت",
-        sub: `${accs.get(q)!.label} · بروفايل ${query.get("profile")}${others.length ? ` · مع ${others.join("، ")}` : ""}`,
+        sub: `${accs.get(q)!.label} · بروفايل ${query.get("profile")}${others.length ? ` · مع ${others.join("، ")}` : ""}${life(accs.get(q)!)}`,
         tag: others.length ? "مشترك" : "فارغ",
+        auto: true,
       });
     }
     for (const f of freeSlots(product, data, now)) {
@@ -98,31 +111,39 @@ export function AddSale({ query }: { query: URLSearchParams }) {
         account_id: f.account.id,
         profile: f.profile,
         label: out.length === 0 ? "أول بروفايل فارغ" : "بروفايل فارغ",
-        sub: `${f.account.label} · بروفايل ${f.profile}`,
+        sub: `${f.account.label} · بروفايل ${f.profile}${life(f.account)}`,
         tag: out.length === 0 ? "مقترح" : "فارغ",
+        auto: true,
       });
     }
+    if (sameUsable && !sameFirst) out.push(sameSlot(false, "تاعو"));
     // Profiles that already have someone: another client can share them.
     for (const a of accountsFor.slice().sort((x, y) => x.label.localeCompare(y.label, "ar", { numeric: true }))) {
       for (let p = 1; p <= a.profiles; p++) {
         if (out.some((o) => o.account_id === a.id && o.profile === p)) continue;
         const others = othersIn(a.id, p);
         if (others.length === 0) continue;
-        out.push({ account_id: a.id, profile: p, label: "بروفايل مشترك", sub: `${a.label} · بروفايل ${p} · مع ${others.join("، ")}`, tag: "مشترك" });
+        out.push({ account_id: a.id, profile: p, label: "بروفايل مشترك", sub: `${a.label} · بروفايل ${p} · مع ${others.join("، ")}${life(a)}`, tag: "مشترك", auto: false });
       }
     }
-    out.push({ account_id: null, profile: null, label: "بلا حساب", sub: "تختارو مبعد", tag: "" });
+    // Accounts that are over at the supplier stay reachable, last and marked.
+    for (const f of freeSlots(product, data, now, null, true)) {
+      if (out.some((o) => o.account_id === f.account.id && o.profile === f.profile)) continue;
+      out.push({ account_id: f.account.id, profile: f.profile, label: "حساب كمّل", sub: `${f.account.label} · بروفايل ${f.profile}${life(f.account)}`, tag: "كمّل", auto: false });
+    }
+    out.push({ account_id: null, profile: null, label: "بلا حساب", sub: "تختارو مبعد", tag: "", auto: true });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product, data, known?.id]);
 
-  const slot = slots.find((s) => `${s.account_id ?? ""}|${s.profile ?? ""}` === slotKey) ?? slots[0];
+  const slot = slots.find((s) => `${s.account_id ?? ""}|${s.profile ?? ""}` === slotKey) ?? slots.find((s) => s.auto);
   const account = slot?.account_id ? data.accounts.find((a) => a.id === slot.account_id) : undefined;
   const sharedWith = slot ? othersIn(slot.account_id, slot.profile) : [];
   // Devices on the account once this sale is saved (the sub being edited or renewed is replaced, not added).
   const devicesAfter = account
     ? devicesUsed(account.id, cur, now) - (base && base.account_id === account.id && cur.includes(base) && isActive(base, now) ? base.devices : 0) + devices
     : 0;
+  const accountOver = !!account && accountEnded(account, now);
   const monthOptions = [...new Set([1, 3, 6, 12, months])].sort((a, b) => a - b);
 
   const welcome = fillTemplate(data.settings.templates.welcome, {
@@ -130,6 +151,7 @@ export function AddSale({ query }: { query: URLSearchParams }) {
     product,
     end,
     email: account?.email,
+    password: account?.password,
     profile: slot?.profile,
   });
   const welcomeTarget = contact(known ?? ({ phone: normPhone(phone) } as Client), welcome);
@@ -152,6 +174,8 @@ export function AddSale({ query }: { query: URLSearchParams }) {
       } else if ((name != null && name.trim() !== known!.name) || (source != null && source !== known!.source)) {
         await update("clients", clientId, { name: nameValue.trim(), source: sourceValue });
       }
+      const linked = renewSub ? renewalId(renewSub.id) : null;
+      const newId = linked && !data.subs.some((s) => s.id === linked) ? linked : uid();
       const row: Omit<Sub, "id" | "created_at" | "last_move"> = {
         client_id: clientId,
         product,
@@ -167,7 +191,7 @@ export function AddSale({ query }: { query: URLSearchParams }) {
         note,
       };
       if (editSub) await update("subscriptions", editSub.id, row);
-      else await add("subscriptions", [{ ...row, id: uid(), last_move: null, created_at: new Date().toISOString() }]);
+      else await add("subscriptions", [{ ...row, id: newId, last_move: null, created_at: new Date().toISOString() }]);
       toast(editSub ? "تسجّل التبديل" : "تسجّل البيع");
       return clientId;
     } catch {
@@ -322,6 +346,16 @@ export function AddSale({ query }: { query: URLSearchParams }) {
               {sharedWith.length > 0 && (
                 <span className="small b" style={{ padding: "8px 10px", background: "var(--lilac)", border: "2px solid var(--ink)", lineHeight: 1.6 }}>
                   يتقاسم بروفايل {slot?.profile} مع {sharedWith.join("، ")}. كل واحد يبقى بالرقم تاعو، والتواريخ تاعو، والتذكير تاعو.
+                </span>
+              )}
+              {!editSub && baseGone && baseAccount && (
+                <span className="small b" style={{ padding: "8px 10px", background: "var(--yellow)", border: "2px solid var(--ink)", lineHeight: 1.6 }}>
+                  {baseAccount.label} اللي كان فيه كمّل عند المورّد، على هذا اقترحنا بلاصة أخرى. إذا جدّدتو، سجّلها في الصفحة تاع الحساب.
+                </span>
+              )}
+              {accountOver && (
+                <span className="small b" style={{ padding: "8px 10px", background: "var(--coral)", border: "2px solid var(--ink)", lineHeight: 1.6 }}>
+                  رد بالك: {account!.label} كمّل عند المورّد. الزبون ما يخدملوش حتى تجدّد الحساب.
                 </span>
               )}
               {account && devicesAfter > account.device_limit && (

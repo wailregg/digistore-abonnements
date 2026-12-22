@@ -3,18 +3,51 @@ import { useStore } from "../lib/store";
 import { DEMO, sb } from "../lib/backend";
 import { TEMPLATE_INFO } from "../lib/logic";
 import type { TemplateKey } from "../lib/types";
-import { downloadBackup, lastBackup } from "../lib/backup";
+import { downloadBackup, downloadFullBackup, lastBackup, planRestore } from "../lib/backup";
 import { clearPin, lockMinutes, setLockMinutes } from "../lib/pin";
 import { fmtFull } from "../lib/dates";
 import { Icon, Logo, Nav, Seg } from "../ui";
 
 export function SettingsScreen() {
-  const { data, setSetting, toast } = useStore();
+  const { data, add, setSetting, toast } = useStore();
   const [open, setOpen] = useState<TemplateKey | null>("welcome");
   const [draft, setDraft] = useState(data.settings.templates);
   const [lock, setLock] = useState(lockMinutes());
   const [limit, setLimit] = useState(data.settings.default_device_limit);
   const [backupAt, setBackupAt] = useState(lastBackup());
+  const [newPass, setNewPass] = useState("");
+
+  /** Puts back only what is missing: nothing already in the app is changed or deleted. */
+  async function restore(file: File | undefined) {
+    if (!file) return;
+    let plan: ReturnType<typeof planRestore> = null;
+    try {
+      plan = planRestore(JSON.parse(await file.text()), data);
+    } catch {
+      /* not a backup file */
+    }
+    if (!plan) return toast("هذا الملف ماشي نسخة كاملة تاع البرنامج");
+    const { clients, accounts, subs, expenses } = plan;
+    if (clients.length + accounts.length + subs.length + expenses.length === 0) return toast("ما ناقص والو، كلش موجود");
+    if (!confirm(`نرجعو الناقص: ${clients.length} زبون، ${accounts.length} حساب، ${subs.length} اشتراك، ${expenses.length} مصروف. حتى اللي مسحتهم بيديك يرجعو. الموجود دروك ما يتبدّلش. نكمّلو؟`)) return;
+    try {
+      await add("clients", clients);
+      await add("accounts", accounts);
+      await add("subscriptions", subs);
+      await add("expenses", expenses);
+      toast("رجع كلش");
+    } catch {
+      /* the store already showed the reason */
+    }
+  }
+
+  async function changePassword() {
+    if (!sb) return;
+    const { error } = await sb.auth.updateUser({ password: newPass });
+    if (error) return toast("ما تبدّلتش: " + error.message);
+    setNewPass("");
+    toast("تبدّلت كلمة السر");
+  }
 
   async function saveTemplate(k: TemplateKey) {
     await setSetting("templates", { ...data.settings.templates, [k]: draft[k] });
@@ -31,7 +64,7 @@ export function SettingsScreen() {
         <h2>الرسائل الجاهزة</h2>
         <span className="small muted">الكلمات بين {"{ }"} تتعمّر وحدها بمعلومات الزبون:</span>
         <div className="row wrap" style={{ gap: 6 }}>
-          {["{الاسم}", "{الاشتراك}", "{النهاية}", "{الإيميل}", "{البروفايل}"].map((t) => (
+          {["{الاسم}", "{الاشتراك}", "{النهاية}", "{الإيميل}", "{البروفايل}", "{كلمة السر}"].map((t) => (
             <span key={t} className="chip" style={{ background: "var(--lilac)" }}>
               {t}
             </span>
@@ -116,7 +149,7 @@ export function SettingsScreen() {
               يتقفل وحدو بعد
             </span>
             <Seg
-              options={[1, 5, 15, 60].map((m) => ({ value: m, label: m === 60 ? "ساعة" : `${m} دقايق` }))}
+              options={[1, 5, 15, 60].map((m) => ({ value: m, label: m === 60 ? "ساعة" : m === 1 ? "دقيقة" : m > 10 ? `${m} دقيقة` : `${m} دقايق` }))}
               value={lock}
               onChange={(m) => {
                 setLock(m);
@@ -141,25 +174,58 @@ export function SettingsScreen() {
               </button>
             }
           />
+          {!DEMO && (
+            <div className="col" style={{ padding: "10px 12px", gap: 8 }}>
+              <label className="b" htmlFor="new-pass" style={{ fontSize: 15 }}>
+                بدّل كلمة السر تاع الدخول
+              </label>
+              <span className="small muted">إذا نسيتها، بدّلها من هنا وانت داخل: ما تحتاجش القديمة.</span>
+              <div className="row">
+                <input id="new-pass" className="input grow" type="password" dir="ltr" autoComplete="new-password" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
+                <button className="btn" disabled={newPass.length < 8} onClick={() => void changePassword()}>
+                  بدّل
+                </button>
+              </div>
+              <span className="small muted">8 حروف ولا كثر.</span>
+            </div>
+          )}
           <Line title="الباسووردات تاع الحسابات" sub="مخبيين، يبانو غير كي تضغط عليهم" right={<Icon name="lock" size={22} />} />
         </div>
         <div className="dark col" style={{ padding: 14, gap: 10, border: "2px solid var(--ink)", boxShadow: "4px 4px 0 var(--mint)" }}>
           <span className="bb" style={{ fontSize: 15 }}>
-            نسخة احتياطية (Excel)
+            نسخة احتياطية
           </span>
           <span className="small muted">
-            {backupAt ? `آخر وحدة: ${fmtFull(backupAt)}` : "ما نزّلت حتى نسخة مازال"} · فيها كل الزبائن والاشتراكات. حطها في Google Drive ولا الـ PC.
+            {backupAt ? `آخر وحدة: ${fmtFull(backupAt)}` : "ما نزّلت حتى نسخة مازال"} · الكاملة فيها كلش: الزبائن، الحسابات، الاشتراكات، المصاريف والرسائل. نزّلها كل أسبوع.
           </span>
           <button
             className="btn btn-y"
             onClick={() => {
-              downloadBackup(data);
+              downloadFullBackup(data);
               setBackupAt(lastBackup());
             }}
           >
             <Icon name="download" size={18} />
-            نزّل نسخة دروك
+            نزّل النسخة الكاملة
           </button>
+          <span className="small muted">فيها كلمات السر تاع الحسابات: خليها عندك برك، ما تبعثها لحتى واحد.</span>
+          <button className="btn" onClick={() => downloadBackup(data)}>
+            <Icon name="download" size={18} />
+            جدول Excel (باش تقراه برك)
+          </button>
+          <label className="btn" style={{ cursor: "pointer" }}>
+            <Icon name="refresh" size={18} />
+            رجّع من نسخة كاملة
+            <input
+              type="file"
+              accept="application/json,.json"
+              style={{ position: "absolute", opacity: 0, width: 1, height: 1 }}
+              onChange={(e) => {
+                void restore(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+          </label>
         </div>
         <a className="box row between" href="#/import" style={{ minHeight: 60, padding: "8px 12px" }}>
           <span className="col">

@@ -3,7 +3,7 @@ import type { Account, Client, Sub } from "./lib/types";
 import { contact } from "./lib/contact";
 import { daysLabel, diffDays, fmtLong, fmtShort, today } from "./lib/dates";
 import { ACCOUNT_DAYS, accountEnd, clientName, daysLeft, nextMove, toneOf } from "./lib/logic";
-import { displayPhone } from "./lib/phone";
+import { displayPhone, isHandle, waPickLink } from "./lib/phone";
 import { useStore } from "./lib/store";
 import { copyText, Icon, Phone, Sheet, ToneChip } from "./ui";
 
@@ -51,6 +51,12 @@ export function MessageBox({
         )}
         {extra}
       </div>
+      {client && isHandle(client.phone) && (
+        <a className="btn" href={waPickLink(text)} target="_blank" rel="noreferrer" onClick={() => onSent?.()}>
+          <Icon name="chat" size={18} />
+          هذا الاسم في واتساب؟ اختار المحادثة تاعو
+        </a>
+      )}
     </div>
   );
 }

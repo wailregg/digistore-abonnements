@@ -187,7 +187,7 @@ export function AccountScreen({ id }: { id: string }) {
           }}
         />
         <p className="msg">
-          {fillTemplate(data.settings.templates[tpl], { name: "{الاسم}", product: a.product, email: a.email, profile: "{البروفايل}" })}
+          {fillTemplate(data.settings.templates[tpl], { name: "{الاسم}", product: a.product, email: a.email, password: a.password ? "••••••" : "", profile: "{البروفايل}" })}
         </p>
         <span className="bb">
           تبعثت لـ {Object.values(sent).filter(Boolean).length} من {subs.length} زبائن
@@ -201,6 +201,7 @@ export function AccountScreen({ id }: { id: string }) {
               product: a.product,
               end: s.end_date,
               email: a.email,
+              password: a.password,
               profile: s.profile,
             });
             const t = contact(c, text);

@@ -22,7 +22,7 @@ export function Clients({ product }: { product?: string }) {
   const results = useMemo(() => {
     if (!key) return [];
     return data.clients
-      .filter((c) => (/^[\d]+$/.test(key) ? c.phone.includes(key) : c.phone.includes(key) || c.name.toLowerCase().includes(key)))
+      .filter((c) => (/^[\d]+$/.test(key) ? c.phone.includes(key) : c.phone.toLowerCase().includes(key) || c.name.toLowerCase().includes(key)))
       .slice(0, 50);
   }, [key, data.clients]);
 

@@ -64,14 +64,27 @@ const tableKey: Record<Table, keyof Omit<Data, "settings">> = {
   expenses: "expenses",
 };
 
+type Page = PromiseLike<{ data: unknown; error: { message: string } | null }>;
+
+/** The server sends at most 1000 rows per request, so read page after page. */
+async function all(table: Table): Promise<unknown[]> {
+  const out: unknown[] = [];
+  for (let from = 0; ; from += 1000) {
+    const page = sb!.from(table).select("*").order("id").range(from, from + 999) as Page;
+    const rows = (await check(page)) as unknown[];
+    out.push(...rows);
+    if (rows.length < 1000) return out;
+  }
+}
+
 // ---------- public API ----------
 export async function loadAll(): Promise<Data> {
   if (!sb) return demoLoad();
   const [clients, accounts, subs, expenses, settings] = await Promise.all([
-    check(sb.from("clients").select("*").limit(5000)),
-    check(sb.from("accounts").select("*").limit(1000)),
-    check(sb.from("subscriptions").select("*").limit(20000)),
-    check(sb.from("expenses").select("*").limit(5000)),
+    all("clients"),
+    all("accounts"),
+    all("subscriptions"),
+    all("expenses"),
     check(sb.from("settings").select("key,value")),
   ]);
   return {

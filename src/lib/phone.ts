@@ -42,6 +42,16 @@ export function waLink(phone: string, text: string): string | null {
   return `https://wa.me/${n}?text=${encodeURIComponent(text)}`;
 }
 
+/** Same person: a phone in any form, or an @name whatever its capital letters. */
+export function samePhone(a: string, b: string): boolean {
+  return a !== "" && a.toLowerCase() === b.toLowerCase();
+}
+
+/** WhatsApp with the message ready, for a client with no number: he picks the chat in the list. */
+export function waPickLink(text: string): string {
+  return `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
 export function igLink(phone: string): string | null {
   if (!isHandle(phone)) return null;
   return `https://ig.me/m/${phone.slice(1)}`;

@@ -18,6 +18,7 @@ import {
 } from "../lib/logic";
 import { displayPhone } from "../lib/phone";
 import { contact } from "../lib/contact";
+import { daysSinceBackup } from "../lib/backup";
 import type { Sub } from "../lib/types";
 import { MessageBox } from "../components";
 import { Avatar, copyText, Icon, Logo, Nav, Phone, ProductChip, ToneChip } from "../ui";
@@ -65,6 +66,7 @@ export function Home() {
 
   const clients = new Map(data.clients.map((c) => [c.id, c]));
   const accounts = new Map(data.accounts.map((a) => [a.id, a]));
+  const backupAge = data.subs.length > 0 ? daysSinceBackup(now) : 0;
   const list = tab === "today" ? v.todayList : tab === "week" ? v.week : v.ended;
   const go = (t: Tab) => {
     setTab(t);
@@ -142,6 +144,21 @@ export function Home() {
           </a>
         </div>
       </section>
+
+      {backupAge > 7 && (
+        <section className="sec" aria-label="نسخة احتياطية">
+          <a className="box pad row" href="#/settings" style={{ background: "var(--yellow)" }}>
+            <Icon name="download" size={22} />
+            <span className="col grow">
+              <span className="b" style={{ fontSize: 15 }}>
+                {backupAge === Infinity ? "ما درت حتى نسخة احتياطية في هذا الجهاز" : `آخر نسخة احتياطية فاتت عليها ${backupAge} يوم`}
+              </span>
+              <span className="small">اضغط هنا وهبّط «النسخة الكاملة»، ما تاخذش دقيقة.</span>
+            </span>
+            <Icon name="chevron" />
+          </a>
+        </section>
+      )}
 
       {(v.moves.length > 0 || v.accountAlerts.length > 0) && (
         <section className="sec" aria-label="مهام الحسابات">
@@ -246,6 +263,7 @@ export function Home() {
             product: s.product,
             end: s.end_date,
             email: a?.email,
+            password: a?.password,
             profile: s.profile,
           });
           const isOpen = open === s.id;
@@ -321,6 +339,7 @@ function MoveCard({ sub, month }: { sub: Sub; month: number }) {
     product: sub.product,
     end: sub.end_date,
     email: target?.account.email,
+    password: target?.account.password,
     profile: target?.profile,
   });
   const link = contact(c, text);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DEMO, isOwner, sb } from "./lib/backend";
 import { StoreProvider } from "./lib/store";
 import { hasPin, lockMinutes } from "./lib/pin";
@@ -33,17 +33,19 @@ export function App() {
 }
 
 function Gate() {
-  const [owner, setOwner] = useState<boolean | null>(DEMO ? true : null);
+  const [owner, setOwner] = useState<boolean | null | "offline">(DEMO ? true : null);
   const [pinSet, setPinSet] = useState(hasPin());
   const [locked, setLocked] = useState(hasPin() && !DEMO);
   const hiddenAt = useRef<number | null>(null);
 
-  useEffect(() => {
+  const check = useCallback(() => {
     if (DEMO) return;
+    setOwner(null);
     isOwner()
       .then(setOwner)
-      .catch(() => setOwner(false));
+      .catch(() => setOwner("offline"));
   }, []);
+  useEffect(check, [check]);
 
   // Lock again after some minutes in the background.
   useEffect(() => {
@@ -59,6 +61,19 @@ function Gate() {
     return (
       <div className="center">
         <span className="spinner" aria-hidden="true" />
+      </div>
+    );
+  // No network, or the database does not answer: his data is safe, so never say he has no right to enter.
+  if (owner === "offline")
+    return (
+      <div className="center">
+        <h2>ما كاش اتصال</h2>
+        <p className="small" style={{ maxWidth: 320, lineHeight: 1.7 }}>
+          ما قدرناش نوصلو للمعلومات. شوف الأنترنت وعاود. الزبائن تاعك ما راحو وين.
+        </p>
+        <button className="btn btn-y" onClick={check}>
+          عاود جرّب
+        </button>
       </div>
     );
   if (!owner)

@@ -38,11 +38,13 @@ export function Login() {
       const m = e instanceof Error ? e.message : String(e);
       setErr(
         /invalid login/i.test(m)
-          ? "الإيميل ولا كلمة السر غالطين."
+          ? "الإيميل ولا كلمة السر غالطين. نسيتها؟ إذا راك داخل في جهاز آخر، بدّلها من «الإعدادات»."
           : /database error|signups are closed/i.test(m)
             ? "الحساب تحلّ من قبل. ادخل بالإيميل وكلمة السر تاعك."
             : /password/i.test(m)
               ? "كلمة السر لازم 6 حروف ولا كثر."
+              : /fetch|network|load failed/i.test(m)
+                ? "ما كاش اتصال. شوف الأنترنت وعاود."
               : m,
       );
     } finally {

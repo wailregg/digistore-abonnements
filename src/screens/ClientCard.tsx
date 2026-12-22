@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useStore } from "../lib/store";
 import { daysLabel, diffDays, fmtDayMonth, fmtFull, fmtLong, monthsLabel, today } from "../lib/dates";
-import { TINT, clientName, currentSubs, daysLeft, fillTemplate, initial, renewalCount, toneOf, TONE_BG, SOURCES } from "../lib/logic";
-import { displayPhone, normPhone } from "../lib/phone";
+import { TINT, clientName, currentSubs, daysLeft, fillTemplate, initial, renewalCount, replacements, toneOf, TONE_BG, SOURCES } from "../lib/logic";
+import { displayPhone, isHandle, normPhone, waPickLink } from "../lib/phone";
 import { contact } from "../lib/contact";
 import { MessageBox } from "../components";
 import { Avatar, copyText, Header, Icon, Nav, Phone, ProductChip, Seg, Sheet } from "../ui";
@@ -28,7 +28,11 @@ export function ClientCard({ id }: { id: string }) {
 
   const accounts = new Map(data.accounts.map((a) => [a.id, a]));
   const all = data.subs.filter((s) => s.client_id === c.id).sort((a, b) => b.start_date.localeCompare(a.start_date));
-  const current = currentSubs(all).sort((a, b) => b.end_date.localeCompare(a.end_date));
+  const current = currentSubs(all)
+    .sort((a, b) => b.end_date.localeCompare(a.end_date))
+    // A profile he dropped more than 30 days ago stays in the history only, when a newer one exists.
+    .filter((s, _i, list) => daysLeft(s, now) >= -30 || !list.some((o) => o.product === s.product && o.end_date > s.end_date));
+  const renewalIds = new Set(replacements(all).values());
   const renewals = renewalCount(c.id, data.subs);
   const first = all.length ? all[all.length - 1].start_date : null;
   const wa = contact(c, "");
@@ -69,6 +73,11 @@ export function ClientCard({ id }: { id: string }) {
             <a className="btn" href={`tel:${c.phone}`}>
               <Icon name="phone" size={18} />
               اتصل
+            </a>
+          ) : isHandle(c.phone) ? (
+            <a className="btn" href={waPickLink("")} target="_blank" rel="noreferrer">
+              <Icon name="chat" size={18} />
+              واتساب
             </a>
           ) : (
             <span />
@@ -161,6 +170,7 @@ export function ClientCard({ id }: { id: string }) {
                       product: s.product,
                       end: s.end_date,
                       email: a?.email,
+                      password: a?.password,
                       profile: s.profile,
                     })}
                   />
@@ -183,7 +193,7 @@ export function ClientCard({ id }: { id: string }) {
                 <div className="col grow">
                   <span className="small muted b">{fmtDayMonth(s.start_date)}</span>
                   <span className="b" style={{ fontSize: 14 }}>
-                    {isFirst ? "أول شراء: " : all.slice(i + 1).some((o) => o.product === s.product) ? "تجديد " : ""}
+                    {isFirst ? "أول شراء: " : renewalIds.has(s.id) ? "تجديد " : ""}
                     <span dir="ltr">{s.product}</span> {monthsLabel(s.months)}
                     {a ? ` · ${a.label}` : ""}
                     {s.profile ? ` · بروفايل ${s.profile}` : ""}

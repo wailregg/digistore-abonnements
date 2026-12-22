@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../lib/store";
 import { fmtShort, monthKey, monthLabel, shiftMonth, today } from "../lib/dates";
-import { clientName, fillTemplate, money, renewalCount, uid } from "../lib/logic";
+import { clientName, fillTemplate, money, renewalCount, replacements, uid } from "../lib/logic";
 import { contact } from "../lib/contact";
 import { copyText, Icon, Nav, Sheet } from "../ui";
 
@@ -44,9 +44,8 @@ export function Money() {
       sources.set(src, (sources.get(src) ?? 0) + 1);
     }
     const ended = data.subs.filter((s) => monthKey(s.end_date) === month && s.end_date <= now);
-    const renewed = ended.filter((s) =>
-      data.subs.some((o) => o.id !== s.id && o.client_id === s.client_id && o.product === s.product && o.start_date >= s.start_date && o.created_at >= s.created_at),
-    );
+    const replaced = replacements(data.subs);
+    const renewed = ended.filter((s) => replaced.has(s.id));
     const loyal = data.clients
       .map((c) => ({ c, n: renewalCount(c.id, data.subs) }))
       .filter((x) => x.n >= 3)
