@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { Data, Settings, Table } from "./types";
+import type { Change, Data, Settings, Table } from "./types";
 import { DEFAULT_SETTINGS } from "./logic";
 import { demoData } from "./demo";
 
@@ -23,6 +23,8 @@ function mergeSettings(rows: { key: string; value: unknown }[]): Settings {
     if (r.key === "templates" && r.value && typeof r.value === "object") {
       s.templates = { ...s.templates, ...(r.value as Settings["templates"]) };
     }
+    if (r.key === "prices" && r.value && typeof r.value === "object") s.prices = r.value as Settings["prices"];
+    if (r.key === "remind_before" && typeof r.value === "number") s.remind_before = r.value;
     if (r.key === "default_device_limit" && typeof r.value === "number") s.default_device_limit = r.value;
   }
   return s;
@@ -40,7 +42,10 @@ const DEMO_KEY = "ds-abonnements-demo";
 function demoLoad(): Data {
   try {
     const raw = localStorage.getItem(DEMO_KEY);
-    if (raw) return JSON.parse(raw) as Data;
+    if (raw) {
+      const d = JSON.parse(raw) as Data;
+      return { ...d, settings: { ...structuredClone(DEFAULT_SETTINGS), ...d.settings, templates: { ...DEFAULT_SETTINGS.templates, ...d.settings.templates } } };
+    }
   } catch {
     /* fall through */
   }
@@ -52,6 +57,27 @@ function demoLoad(): Data {
 function demoSave(d: Data) {
   try {
     localStorage.setItem(DEMO_KEY, JSON.stringify(d));
+  } catch {
+    /* demo only */
+  }
+}
+
+const DEMO_LOG = "ds-abonnements-demo-log";
+
+function demoLogRead(): Change[] {
+  try {
+    return JSON.parse(localStorage.getItem(DEMO_LOG) ?? "[]") as Change[];
+  } catch {
+    return [];
+  }
+}
+
+/** The real database keeps this log by itself; the demo writes its own. */
+function demoLog(tbl: Change["tbl"], op: Change["op"], before: Row | null, after: Row | null, at = new Date().toISOString()) {
+  const log = demoLogRead();
+  log.unshift({ id: (log[0]?.id ?? 0) + 1, at, tbl, op, row_id: String((after ?? before)?.id ?? ""), old: before, new: after });
+  try {
+    localStorage.setItem(DEMO_LOG, JSON.stringify(log.slice(0, 200)));
   } catch {
     /* demo only */
   }
@@ -102,6 +128,7 @@ export async function insertRows<T extends Row>(table: Table, rows: T[]): Promis
     const d = demoLoad();
     (d[tableKey[table]] as unknown as T[]).push(...rows);
     demoSave(d);
+    for (const r of rows) demoLog(table, "INSERT", null, r);
     return rows;
   }
   const out: T[] = [];
@@ -118,17 +145,39 @@ export async function updateRow<T extends Row>(table: Table, id: string, patch: 
     const list = d[tableKey[table]] as unknown as T[];
     const i = list.findIndex((r) => r.id === id);
     if (i < 0) throw new Error("not found");
+    const before = list[i];
     list[i] = { ...list[i], ...patch };
     demoSave(d);
+    demoLog(table, "UPDATE", before, list[i]);
     return list[i];
   }
   return (await check(sb.from(table).update(patch as never).eq("id", id).select().single())) as T;
+}
+
+/** The same change on several rows at once. */
+export async function updateRows<T extends Row>(table: Table, ids: string[], patch: Partial<T>): Promise<T[]> {
+  if (!sb) return Promise.all(ids.map((id) => updateRow<T>(table, id, patch)));
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const part = await check(sb.from(table).update(patch as never).in("id", ids.slice(i, i + 100)).select());
+    out.push(...(part as T[]));
+  }
+  return out;
 }
 
 export async function deleteRow(table: Table, id: string): Promise<void> {
   if (!sb) {
     const d = demoLoad();
     const k = tableKey[table];
+    const at = new Date().toISOString();
+    if (table === "clients") for (const x of d.subs.filter((r) => r.client_id === id)) demoLog("subscriptions", "DELETE", x, null, at);
+    if (table === "accounts")
+      d.subs = d.subs.map((x) => {
+        if (x.account_id !== id) return x;
+        demoLog("subscriptions", "UPDATE", x, { ...x, account_id: null }, at);
+        return { ...x, account_id: null };
+      });
+    demoLog(table, "DELETE", (d[k] as unknown as Row[]).find((r) => r.id === id) ?? null, null, at);
     (d[k] as unknown as Row[]) = (d[k] as unknown as Row[]).filter((r) => r.id !== id);
     if (table === "clients") d.subs = d.subs.filter((s) => s.client_id !== id);
     demoSave(d);
@@ -151,4 +200,30 @@ export async function isOwner(): Promise<boolean> {
   if (!sb) return true;
   const rows = await check(sb.from("app_owner").select("id"));
   return (rows as unknown[]).length > 0;
+}
+
+// ---------- change log and daily copies ----------
+/** Newest first; before = id of the last one already shown. */
+export async function loadChanges(limit: number, before?: number): Promise<Change[]> {
+  if (!sb) return demoLogRead().filter((c) => !before || c.id < before).slice(0, limit);
+  let q = sb.from("history").select("*").order("id", { ascending: false }).limit(limit);
+  if (before) q = q.lt("id", before);
+  return (await check(q)) as Change[];
+}
+
+/** One copy per day, kept 60 days in the database. The first of the day wins: the state before the day's work. */
+export async function takeSnapshot(): Promise<void> {
+  if (!sb) return;
+  await check(sb.rpc("take_snapshot"));
+}
+
+export async function listSnapshots(): Promise<string[]> {
+  if (!sb) return [];
+  const rows = (await check(sb.from("snapshots").select("day").order("day", { ascending: false }))) as { day: string }[];
+  return rows.map((r) => r.day);
+}
+
+export async function loadSnapshot(day: string): Promise<Omit<Data, "settings">> {
+  const row = (await check(sb!.from("snapshots").select("data").eq("day", day).single())) as { data: Omit<Data, "settings"> };
+  return row.data;
 }

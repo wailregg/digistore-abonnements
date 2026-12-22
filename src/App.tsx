@@ -11,6 +11,9 @@ import { AccountScreen } from "./screens/Account";
 import { Money } from "./screens/Money";
 import { SettingsScreen } from "./screens/Settings";
 import { ImportScreen } from "./screens/Import";
+import { MoveScreen } from "./screens/Move";
+import { HistoryScreen } from "./screens/History";
+import { PricesScreen } from "./screens/Prices";
 
 export function App() {
   const [auth, setAuth] = useState<"loading" | "out" | "in">(DEMO ? "in" : "loading");
@@ -115,15 +118,21 @@ function Router() {
   const key = hash;
   switch (parts[0]) {
     case "clients":
-      return <Clients key={key} product={q.get("p") ?? undefined} />;
+      return <Clients key={key} product={q.get("p") ?? undefined} focusSearch={q.has("search")} />;
     case "client":
       return <ClientCard key={key} id={parts[1]} />;
     case "add":
       return <AddSale key={key} query={q} />;
     case "account":
       return <AccountScreen key={key} id={parts[1]} />;
+    case "move":
+      return <MoveScreen key={key} id={parts[1]} />;
     case "money":
-      return <Money key={key} />;
+      return <Money key={key} fill={q.has("fill")} />;
+    case "history":
+      return <HistoryScreen key={key} />;
+    case "prices":
+      return <PricesScreen key={key} />;
     case "settings":
       return <SettingsScreen key={key} />;
     case "import":

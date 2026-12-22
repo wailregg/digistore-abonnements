@@ -1,12 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Account, Client, Data, Expense, Settings, Sub, Table } from "./types";
-import { deleteRow, insertRows, loadAll, saveSetting, updateRow } from "./backend";
+import { deleteRow, insertRows, loadAll, saveSetting, takeSnapshot, updateRow, updateRows } from "./backend";
+import { today } from "./dates";
 
 type Store = {
   data: Data;
   reload: () => Promise<void>;
   add: <K extends Table>(table: K, rows: RowOf<K>[]) => Promise<void>;
   update: <K extends Table>(table: K, id: string, patch: Partial<RowOf<K>>) => Promise<void>;
+  updateMany: <K extends Table>(table: K, ids: string[], patch: Partial<RowOf<K>>) => Promise<void>;
   remove: (table: Table, id: string) => Promise<void>;
   setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => Promise<void>;
   toast: (msg: string) => void;
@@ -54,9 +56,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // One copy of everything per day, made by the database before the day's work starts.
+  const snapDay = useRef("");
+  const snapshot = useCallback(async () => {
+    if (snapDay.current === today()) return;
+    snapDay.current = today();
+    try {
+      await takeSnapshot();
+    } catch {
+      snapDay.current = ""; // tried again at the next refresh
+    }
+  }, []);
+
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    void reload().then(snapshot);
+  }, [reload, snapshot]);
+
+  // Back in the app after a while (or on another day): fresh data, without touching what is on the screen if it fails.
+  const loadedAt = useRef(Date.now());
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState !== "visible" || Date.now() - loadedAt.current < 60000) return;
+      loadedAt.current = Date.now();
+      loadAll()
+        .then((d) => {
+          setData((cur) => (cur ? d : cur));
+          return snapshot();
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [snapshot]);
 
   const fail = useCallback(
     (e: unknown) => {
@@ -91,6 +122,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 }
               : d,
           );
+        } catch (e) {
+          fail(e);
+        }
+      },
+      updateMany: async (table, ids, patch) => {
+        if (ids.length === 0) return;
+        try {
+          const saved = new Map((await updateRows(table, ids, patch as never)).map((r) => [(r as { id: string }).id, r as object]));
+          setData((d) => (d ? { ...d, [key[table]]: (d[key[table]] as { id: string }[]).map((r) => (saved.has(r.id) ? { ...r, ...saved.get(r.id) } : r)) } : d));
         } catch (e) {
           fail(e);
         }

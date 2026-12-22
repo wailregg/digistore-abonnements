@@ -1,78 +1,119 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useStore } from "../lib/store";
 import { daysLabel, fmtLong, fmtShort, monthsLabel, today } from "../lib/dates";
 import {
   TINT,
   accountLife,
   clientName,
+  count,
   currentSubs,
   daysLeft,
   devicesUsed,
-  fillTemplate,
-  freeSlots,
   initial,
   isActive,
+  money,
   moveDue,
+  openSubs,
+  subMessage,
   subWhere,
   toneOf,
 } from "../lib/logic";
+import { capacity } from "../lib/slots";
+import { readDay } from "../lib/dayState";
 import { displayPhone } from "../lib/phone";
 import { contact } from "../lib/contact";
 import { daysSinceBackup } from "../lib/backup";
-import type { Sub } from "../lib/types";
+import type { Account, Client, Sub } from "../lib/types";
 import { MessageBox } from "../components";
+import { MoveSheet, RenewSheet } from "../sheets";
 import { Avatar, copyText, Icon, Logo, Nav, Phone, ProductChip, ToneChip } from "../ui";
 
-type Tab = "today" | "week" | "ended";
+type Tab = "week" | "ended";
+
+/** A reminder nobody sent stays in the day's work this many days after the end. */
+const LATE_DAYS = 3;
 
 export function Home() {
-  const { data } = useStore();
+  const { data, update, updateMany, toast } = useStore();
   const now = today();
-  const [tab, setTab] = useState<Tab>("today");
-  const [open, setOpen] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("week");
+  const [renewing, setRenewing] = useState<string | null>(null);
+  const [moving, setMoving] = useState<string | null>(null);
 
   const v = useMemo(() => {
     const cur = currentSubs(data.subs);
-    const rows = cur.map((s) => ({ s, d: daysLeft(s, now) }));
-    const todayList = rows.filter((r) => r.d === 0);
-    const week = rows.filter((r) => r.d >= 1 && r.d <= 7).sort((a, b) => a.d - b.d);
-    const ended = rows.filter((r) => r.d < 0 && r.d >= -30).sort((a, b) => b.d - a.d);
-    const active = rows.filter((r) => r.d >= 0);
-    const moves = cur.map((s) => ({ s, m: moveDue(s, now) })).filter((x) => x.m) as { s: Sub; m: { due: string; month: number } }[];
-    const accountRows = data.accounts
+    const rows = openSubs(data.subs).map((s) => ({ s, d: daysLeft(s, now) }));
+    const before = data.settings.remind_before;
+    const due = rows
+      .filter((r) => (r.d >= 0 ? r.d <= before : r.d >= -LATE_DAYS && !r.s.reminded_on))
+      .sort((a, b) => a.d - b.d || a.s.product.localeCompare(b.s.product));
+    const week = rows.filter((r) => r.d > before && r.d <= 7).sort((a, b) => a.d - b.d);
+    const dueIds = new Set(due.map((r) => r.s.id));
+    const ended = rows.filter((r) => r.d < 0 && r.d >= -30 && !dueIds.has(r.s.id)).sort((a, b) => b.d - a.d);
+    const active = cur.filter((s) => isActive(s, now));
+    const accounts = data.accounts
       .filter((a) => !a.archived)
       .map((a) => {
-        const used = devicesUsed(a.id, cur, now);
         const life = accountLife(a, now);
-        const beyond = life ? cur.filter((s) => s.account_id === a.id && isActive(s, now) && s.end_date > life.end).length : 0;
-        return { a, used, life, beyond };
+        const inside = active.filter((s) => s.account_id === a.id);
+        return { a, life, inside: inside.length, used: devicesUsed(a.id, cur, now), beyond: life ? inside.filter((s) => s.end_date > life.end).length : 0 };
       })
       // Fewest days left first; accounts with no activation day at the end.
       .sort((x, y) => (x.life?.left ?? 1e6) - (y.life?.left ?? 1e6) || x.a.product.localeCompare(y.a.product) || x.a.label.localeCompare(y.a.label, "ar", { numeric: true }));
-    // Something to do now: too many devices, or clients who outlast an account that ends within a week.
-    const accountAlerts = accountRows.filter((x) => x.used > x.a.device_limit || (x.life && x.life.left <= 7 && x.beyond > 0));
+    const evacuate = accounts.filter((x) => x.life && x.life.left <= 3 && x.beyond > 0);
+    // Moved today, but the message with the new account was not sent yet.
+    const unsent = data.accounts
+      .map((a) => {
+        const sent = readDay<string[]>("move-sent:" + a.id, []);
+        return { a, n: readDay<string[]>("moved:" + a.id, []).filter((id) => !sent.includes(id) && data.subs.some((s) => s.id === id && s.account_id && s.account_id !== a.id)).length };
+      })
+      .filter((x) => x.n > 0 && !evacuate.some((e) => e.a.id === x.a.id));
+    const leaving = new Set(evacuate.map((x) => x.a.id));
+    // Those who sit in an account to empty are handled there, once.
+    const moves = cur.filter((s) => moveDue(s, now) && !leaving.has(s.account_id ?? ""));
+    const over = accounts.filter((x) => x.life && x.life.left < 0 && x.inside === 0);
+    const shown = accounts.filter((x) => !over.includes(x));
     return {
-      cur,
-      todayList,
+      due,
+      waiting: due.filter((r) => r.s.reminded_on !== now).length,
       week,
       ended,
-      activeCount: active.length,
-      productCount: new Set(active.map((r) => r.s.product)).size,
+      active: active.length,
+      products: new Set(active.map((s) => s.product)).size,
+      accounts: shown,
+      evacuate,
+      unsent,
       moves,
-      accountRows,
-      accountAlerts,
+      over,
+      unpaid: cur.filter((s) => !s.paid),
+      noPrice: data.subs.filter((s) => s.price == null).length,
+      room: capacity(data, now).filter((c) => c.devices > 0),
     };
   }, [data, now]);
 
   const clients = new Map(data.clients.map((c) => [c.id, c]));
   const accounts = new Map(data.accounts.map((a) => [a.id, a]));
   const backupAge = data.subs.length > 0 ? daysSinceBackup(now) : 0;
-  const list = tab === "today" ? v.todayList : tab === "week" ? v.week : v.ended;
-  const go = (t: Tab) => {
+  const tasks = v.waiting + v.evacuate.length + v.unsent.length + v.moves.length;
+  const freeProfiles = v.room.reduce((n, c) => n + c.profiles, 0);
+  const show = (t: Tab) => {
     setTab(t);
-    setOpen(null);
-    document.getElementById("reminders")?.scrollIntoView({ behavior: "smooth" });
+    document.getElementById("lists")?.scrollIntoView({ behavior: "smooth" });
   };
+  const row = (s: Sub, d: number) => (
+    <Reminder
+      key={s.id}
+      sub={s}
+      days={d}
+      now={now}
+      client={clients.get(s.client_id)}
+      account={s.account_id ? accounts.get(s.account_id) : undefined}
+      where={subWhere(s, accounts)}
+      onRenew={() => setRenewing(s.id)}
+      onSent={() => void update("subscriptions", s.id, { reminded_on: now }).catch(() => undefined)}
+      onClose={() => void update("subscriptions", s.id, { closed_on: now }).then(() => toast("خرج من القائمة. تلقاه في البطاقة تاعو"), () => undefined)}
+    />
+  );
 
   return (
     <div className="app">
@@ -87,25 +128,20 @@ export function Home() {
               <span className="small b">متتبّع الاشتراكات</span>
             </div>
           </div>
-          <button className="btn icon" aria-label={`التذكيرات، ${v.todayList.length} اليوم`} onClick={() => go("today")} style={{ position: "relative" }}>
-            <Icon name="bell" size={22} />
-            {v.todayList.length > 0 && (
-              <span className="chip" style={{ position: "absolute", top: -10, left: -10, background: "var(--coral)", padding: "0 5px" }}>
-                {v.todayList.length}
-              </span>
-            )}
-          </button>
+          <a className="btn icon" aria-label="ابحث على زبون" href="#/clients?search=1">
+            <Icon name="search" size={22} />
+          </a>
         </div>
         <div className="col" style={{ gap: 6 }}>
           <span className="small b">{fmtLong(now)}</span>
           <h1 style={{ fontSize: 28, lineHeight: 1.4 }}>
-            {v.todayList.length > 0 ? (
+            {tasks > 0 ? (
               <>
-                اليوم عندك <span className="mark">{v.todayList.length === 1 ? "تجديد واحد" : `${v.todayList.length} تجديدات`}</span>
+                اليوم عندك <span className="mark">{tasks === 1 ? "حاجة وحدة" : tasks === 2 ? "زوج حوايج" : `${tasks} حوايج`}</span> تديرهم
               </>
             ) : (
               <>
-                اليوم <span className="mark">ما كاين حتى تجديد</span>
+                اليوم <span className="mark">كلش مريقل</span>
               </>
             )}
           </h1>
@@ -114,95 +150,170 @@ export function Home() {
 
       <section className="sec" aria-label="الأرقام">
         <div className="stats">
-          <button className="stat" style={{ background: "var(--coral)" }} onClick={() => go("today")}>
-            <span className="b" style={{ fontSize: 13 }}>
-              يكمّلو اليوم
-            </span>
-            <span className="n">{v.todayList.length}</span>
-            <span className="small">ابعثلهم دروك</span>
-          </button>
-          <button className="stat" style={{ background: "var(--yellow)" }} onClick={() => go("week")}>
-            <span className="b" style={{ fontSize: 13 }}>
-              هذا الأسبوع
-            </span>
-            <span className="n">{v.week.length}</span>
-            <span className="small">للشوف برك، بلا تنبيه</span>
-          </button>
-          <button className="stat dark" style={{ boxShadow: "4px 4px 0 var(--mint)" }} onClick={() => go("ended")}>
-            <span className="b" style={{ fontSize: 13 }}>
-              كمّلو وما جدّدوش
-            </span>
-            <span className="n">{v.ended.length}</span>
-            <span className="small">آخر 30 يوم</span>
-          </button>
-          <a className="stat" href="#/clients" style={{ background: "var(--mint)" }}>
+          <a className="stat" style={{ background: "var(--mint)" }} href="#/clients">
             <span className="b" style={{ fontSize: 13 }}>
               نشطين
             </span>
-            <span className="n">{v.activeCount}</span>
-            <span className="small">على {v.productCount} اشتراكات</span>
+            <span className="n">{v.active}</span>
+            <span className="small">في {v.products} اشتراكات</span>
           </a>
+          <button className="stat" style={{ background: "var(--yellow)" }} onClick={() => show("week")}>
+            <span className="b" style={{ fontSize: 13 }}>
+              يكمّلو هذا الأسبوع
+            </span>
+            <span className="n">{v.week.length + v.due.filter((r) => r.d >= 0).length}</span>
+            <span className="small">منهم اليوم {v.due.filter((r) => r.d === 0).length}</span>
+          </button>
+          <button className="stat dark" style={{ boxShadow: "4px 4px 0 var(--mint)" }} onClick={() => show("ended")}>
+            <span className="b" style={{ fontSize: 13 }}>
+              كمّلو وما جدّدوش
+            </span>
+            <span className="n">{v.ended.length + v.due.filter((r) => r.d < 0).length}</span>
+            <span className="small">آخر 30 يوم</span>
+          </button>
+          <button className="stat" style={{ background: "var(--sky)" }} onClick={() => document.getElementById("room")?.scrollIntoView({ behavior: "smooth" })}>
+            <span className="b" style={{ fontSize: 13 }}>
+              بروفايلات فارغين
+            </span>
+            <span className="n">{freeProfiles}</span>
+            <span className="small">تقدر تبيعهم دروك</span>
+          </button>
         </div>
       </section>
 
-      {backupAge > 7 && (
-        <section className="sec" aria-label="نسخة احتياطية">
-          <a className="box pad row" href="#/settings" style={{ background: "var(--yellow)" }}>
-            <Icon name="download" size={22} />
+      <section className="sec" aria-label="خدمة اليوم">
+        <h2 style={{ fontSize: 22 }}>خدمة اليوم</h2>
+        {tasks === 0 && v.due.length === 0 && <div className="empty">ما كاين والو لازم يندار اليوم.</div>}
+
+        {v.evacuate.map(({ a, life, beyond }) => (
+          <a key={a.id} href={`#/move/${a.id}`} className="box pad row" style={{ background: "var(--coral)" }}>
+            <span className="avatar" style={{ width: 44, height: 44, background: "var(--white)" }}>
+              <Icon name="swap" size={22} />
+            </span>
             <span className="col grow">
-              <span className="b" style={{ fontSize: 15 }}>
-                {backupAge === Infinity ? "ما درت حتى نسخة احتياطية في هذا الجهاز" : `آخر نسخة احتياطية فاتت عليها ${backupAge} يوم`}
+              <span className="b" style={{ fontSize: 16 }}>
+                انقل {beyond === 1 ? "زبون واحد" : `${beyond} زبائن`} من {a.label}
               </span>
-              <span className="small">اضغط هنا وهبّط «النسخة الكاملة»، ما تاخذش دقيقة.</span>
+              <span className="small">
+                <span dir="ltr">{a.product}</span> · الحساب {life!.left < 0 ? `كمّل ${fmtShort(life!.end)}` : life!.left === 0 ? "يكمّل اليوم" : `يكمّل ${fmtShort(life!.end)}`}، وهوما مازال عندهم الوقت
+              </span>
             </span>
             <Icon name="chevron" />
           </a>
-        </section>
-      )}
+        ))}
 
-      {(v.moves.length > 0 || v.accountAlerts.length > 0) && (
-        <section className="sec" aria-label="مهام الحسابات">
-          <h2 style={{ fontSize: 22 }}>مهام الحسابات</h2>
-          {v.moves.map(({ s, m }) => (
-            <MoveCard key={s.id} sub={s} month={m.month} />
-          ))}
-          {v.accountAlerts.map(({ a, used, life, beyond }) => (
-            <a key={a.id} href={`#/account/${a.id}`} className="box pad row">
-              <span className="avatar" style={{ width: 44, height: 44, background: "var(--coral)" }}>
-                <Icon name="alert" size={22} />
+        {v.unsent.map(({ a, n }) => (
+          <a key={a.id} href={`#/move/${a.id}`} className="box pad row" style={{ background: "var(--lilac)" }}>
+            <span className="avatar" style={{ width: 44, height: 44, background: "var(--white)" }}>
+              <Icon name="chat" size={22} />
+            </span>
+            <span className="col grow">
+              <span className="b" style={{ fontSize: 16 }}>
+                مازال {n === 1 ? "رسالة وحدة" : `${n} رسائل`} ما تبعثتش
               </span>
-              <div className="col grow">
-                <span className="b" style={{ fontSize: 15 }}>
-                  <span dir="ltr">{a.product}</span> · {a.label}
-                  {life && life.left <= 7 && beyond > 0 ? ` ${life.left < 0 ? "كمّل" : "يكمّل"} عند المورّد ${fmtShort(life.end)}` : ""}
+              <span className="small">بدّلتلهم الحساب من {a.label}، وما عندهمش الجديد مازال</span>
+            </span>
+            <Icon name="chevron" />
+          </a>
+        ))}
+
+        {v.due.map(({ s, d }) => row(s, d))}
+
+        {v.moves.map((s) => {
+          const c = clients.get(s.client_id);
+          return (
+            <button key={s.id} type="button" className="box pad row" style={{ textAlign: "start", cursor: "pointer" }} onClick={() => setMoving(s.id)}>
+              <span className="avatar" style={{ width: 44, height: 44, background: "var(--lilac)" }}>
+                <Icon name="swap" size={22} />
+              </span>
+              <span className="col grow">
+                <span className="b" style={{ fontSize: 16 }}>
+                  بدّل حساب {clientName(c)}
                 </span>
                 <span className="small muted">
-                  {beyond > 0 ? `${beyond} زبائن يفوتو هذا التاريخ · ` : ""}
-                  {used} أجهزة من {a.device_limit}
-                  {used > a.device_limit ? " (فوق الحد)" : ""}
+                  <span dir="ltr">{s.product}</span> {monthsLabel(s.months)} · بدا الشهر {moveDue(s, now)!.month} · {subWhere(s, accounts)}
                 </span>
-              </div>
+              </span>
               <Icon name="chevron" />
-            </a>
-          ))}
+            </button>
+          );
+        })}
+      </section>
+
+      {(v.unpaid.length > 0 || v.over.length > 0 || v.noPrice > 0 || backupAge > 14) && (
+        <section className="sec" aria-label="ترتيب">
+          <h2 style={{ fontSize: 22 }}>كي تكون فارغ</h2>
+          <div className="box divide">
+            {v.unpaid.length > 0 && (
+              <Chore href="#/money" icon="cash" bg="var(--coral)" title={v.unpaid.length === 1 ? "واحد ما خلّصش" : `${v.unpaid.length} ما خلّصوش`} sub={`${money(v.unpaid.reduce((n, s) => n + (s.price ?? 0), 0))} مازال عندهم`} />
+            )}
+            {v.over.length > 0 && (
+              <Chore
+                icon="folder"
+                bg="var(--ink)"
+                title={v.over.length === 1 ? "حساب كمّل وما فيه حتى واحد" : `${v.over.length} حسابات كمّلو وما فيهم حتى واحد`}
+                sub={v.over.map((x) => x.a.label).join("، ") + " · خبّيهم، السجل يبقى"}
+                action={
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      if (confirm(`نخبّيو ${v.over.map((x) => `${x.a.product} ${x.a.label}`).join("، ")}؟ السجل يبقى، وتقدر ترجّعهم من «سجل التغييرات».`))
+                        void updateMany("accounts", v.over.map((x) => x.a.id), { archived: true }).then(() => toast("تخبّاو"), () => undefined);
+                    }}
+                  >
+                    خبّيهم
+                  </button>
+                }
+              />
+            )}
+            {v.noPrice > 0 && <Chore href="#/money?fill=1" icon="tag" bg="var(--yellow)" title={`${count(v.noPrice, "بيعة وحدة", "بيعات", "بيعة")} بلا سعر`} sub="بلاهم الربح يطلع ناقص. عمّرهم في دقيقة" />}
+            {backupAge > 14 && (
+              <Chore href="#/settings" icon="download" bg="var(--mint)" title={backupAge === Infinity ? "ما كاين حتى نسخة في هذا الجهاز" : `آخر نسخة في جهازك من ${backupAge} يوم`} sub="قاعدة البيانات تدير نسختها وحدها كل يوم، هذي ليك انت" />
+            )}
+          </div>
         </section>
       )}
 
-      {v.accountRows.length > 0 && (
+      {v.room.length > 0 && (
+        <section className="sec" id="room" aria-label="البلاصة الفارغة">
+          <h2 style={{ fontSize: 22 }}>واش تقدر تبيع دروك</h2>
+          <div className="box divide">
+            {v.room.map((c) => (
+              <a key={c.product} href={`#/add?product=${encodeURIComponent(c.product)}`} className="row" style={{ minHeight: 56, padding: "8px 12px" }}>
+                <ProductChip product={c.product} />
+                <span className="col grow">
+                  <span className="b" style={{ fontSize: 14 }}>
+                    {c.profiles > 0 ? (c.profiles === 1 ? "بروفايل فارغ" : `${c.profiles} بروفايلات فارغين`) : "ما كاين حتى بروفايل فارغ"}
+                  </span>
+                  <span className="small muted">باقي بلاصة لـ {count(c.devices, "جهاز واحد", "أجهزة", "جهاز")} في المجموع</span>
+                </span>
+                <span className="chip" style={{ background: "var(--yellow)" }}>
+                  + بيع
+                </span>
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {v.accounts.length > 0 && (
         <section className="sec" aria-label="الحسابات">
           <div className="row between" style={{ alignItems: "baseline" }}>
             <h2 style={{ fontSize: 22 }}>الحسابات</h2>
             <span className="small b">شحال باقي لكل حساب</span>
           </div>
           <div className="box divide">
-            {v.accountRows.map(({ a, life }) => {
+            {v.accounts.map(({ a, life, used }) => {
               const tone = life ? toneOf(life.left) : null;
               return (
                 <a key={a.id} href={`#/account/${a.id}`} className="row" style={{ minHeight: 60, padding: "8px 12px" }}>
                   <ProductChip product={a.product} small />
                   <div className="col grow" style={{ gap: 4 }}>
-                    <span className="b" style={{ fontSize: 15 }}>
+                    <span className="row b" style={{ fontSize: 15, gap: 6 }}>
                       {a.label}
+                      <span className="chip" style={{ fontSize: 11, padding: "0 6px", borderWidth: 1.5, background: used > a.device_limit ? "var(--coral)" : "var(--white)" }}>
+                        أجهزة <span dir="ltr">{used}/{a.device_limit}</span>
+                      </span>
                     </span>
                     {life ? (
                       <>
@@ -231,203 +342,154 @@ export function Home() {
         </section>
       )}
 
-      <section className="sec" id="reminders" aria-label="التذكيرات" style={{ paddingBottom: 24 }}>
-        <div className="row between" style={{ alignItems: "baseline" }}>
-          <h2 style={{ fontSize: 22 }}>التذكيرات</h2>
-          <span className="small muted">اضغط «واتساب» تشوف الرسالة</span>
-        </div>
+      <section className="sec" id="lists" aria-label="اللي جايين واللي كمّلو" style={{ paddingBottom: 24 }}>
         <div className="seg">
-          {(
-            [
-              ["today", "اليوم", v.todayList.length],
-              ["week", "الأسبوع", v.week.length],
-              ["ended", "كمّلو", v.ended.length],
-            ] as const
-          ).map(([k, label, n]) => (
-            <button key={k} type="button" aria-pressed={tab === k} onClick={() => go(k)}>
-              {label} · {n}
-            </button>
-          ))}
+          <button type="button" aria-pressed={tab === "week"} onClick={() => setTab("week")}>
+            جايين هذا الأسبوع · {v.week.length}
+          </button>
+          <button type="button" aria-pressed={tab === "ended"} onClick={() => setTab("ended")}>
+            كمّلو وما جدّدوش · {v.ended.length}
+          </button>
         </div>
-        {list.length === 0 && (
-          <div className="empty">
-            {tab === "today" ? "ما كاين حتى واحد يكمّل اليوم." : tab === "week" ? "ما كاين حتى واحد يكمّل هذا الأسبوع." : "ما كاين حتى واحد كمّل وما جدّدش."}
-          </div>
+        {(tab === "week" ? v.week : v.ended).length === 0 && <div className="empty">{tab === "week" ? "ما كاين حتى واحد يكمّل هذا الأسبوع." : "ما كاين حتى واحد كمّل وما جدّدش."}</div>}
+        {(tab === "week" ? v.week : v.ended).map(({ s, d }) => row(s, d))}
+        {tab === "ended" && v.ended.length > 0 && (
+          <span className="small muted" style={{ lineHeight: 1.6 }}>
+            اللي قالك ما نجددش، اضغط «ما يجددش»: يروح من هنا، ويبقى في البطاقة تاعو.
+          </span>
         )}
-        {list.map(({ s, d }) => {
-          const c = clients.get(s.client_id);
-          const where = subWhere(s, accounts);
-          const a = s.account_id ? accounts.get(s.account_id) : undefined;
-          const msg = fillTemplate(data.settings.templates[tab === "ended" ? "ended" : "renew"], {
-            name: c?.name,
-            product: s.product,
-            end: s.end_date,
-            email: a?.email,
-            password: a?.password,
-            profile: s.profile,
-          });
-          const isOpen = open === s.id;
-          return (
-            <article key={s.id} className="box pad col" style={{ gap: 10 }}>
-              <div className="row">
-                <Avatar letter={initial(c)} bg={TINT[s.product] ?? "var(--white)"} />
-                <div className="col grow">
-                  <a href={`#/client/${s.client_id}`} className="b" style={{ fontSize: 16 }}>
-                    {clientName(c)}
-                  </a>
-                  <Phone value={displayPhone(c?.phone ?? "")} className="small muted" />
-                </div>
-                <ProductChip product={s.product} />
-              </div>
-              <div className="row between">
-                <div className="col">
-                  <span className="row b" style={{ gap: 6, fontSize: 14 }}>
-                    <span className="dot" style={{ background: tab === "today" ? "var(--coral)" : tab === "week" ? "var(--yellow)" : "var(--ink)" }} />
-                    {daysLabel(d)} · {fmtShort(s.end_date)}
-                  </span>
-                  <span className="small muted">
-                    {monthsLabel(s.months)}
-                    {where ? " · " + where : ""}
-                    {s.devices > 1 ? ` · ×${s.devices} أجهزة` : ""}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-m"
-                  aria-expanded={isOpen}
-                  onClick={() => setOpen(isOpen ? null : s.id)}
-                  style={{ flex: "none" }}
-                >
-                  <Icon name="chat" size={18} />
-                  واتساب
-                </button>
-              </div>
-              {isOpen && (
-                <div style={{ paddingTop: 12, borderTop: "2px dashed var(--ink)" }}>
-                  <MessageBox
-                    client={c}
-                    initial={msg}
-                    extra={
-                      <a className="btn" href={`#/add?renew=${s.id}`}>
-                        <Icon name="refresh" size={18} />
-                        جدّد
-                      </a>
-                    }
-                  />
-                </div>
-              )}
-            </article>
-          );
-        })}
       </section>
 
+      {renewing && <RenewSheet id={renewing} onClose={() => setRenewing(null)} />}
+      {moving && <MoveSheet id={moving} onClose={() => setMoving(null)} />}
       <Nav active="home" />
     </div>
   );
 }
 
-function MoveCard({ sub, month }: { sub: Sub; month: number }) {
-  const { data, update, toast } = useStore();
-  const now = today();
-  const c = data.clients.find((x) => x.id === sub.client_id);
-  const from = data.accounts.find((a) => a.id === sub.account_id);
-  const slots = freeSlots(sub.product, data, now, sub.account_id);
-  const [pick, setPick] = useState(0);
-  const target = slots[pick];
-  const text = fillTemplate(data.settings.templates.move, {
-    name: c?.name,
-    product: sub.product,
-    end: sub.end_date,
-    email: target?.account.email,
-    password: target?.account.password,
-    profile: target?.profile,
-  });
-  const link = contact(c, text);
-
-  async function apply(markOnly: boolean) {
-    const patch: Partial<Sub> = markOnly
-      ? { last_move: now }
-      : { last_move: now, account_id: target.account.id, profile: target.profile };
-    await update("subscriptions", sub.id, patch);
-    toast(markOnly ? "تسجّل بلي تبدّل" : `تبدّل لـ ${target.account.label} · بروفايل ${target.profile}`);
-  }
-
+/** One client whose subscription ends or ended: remind, renew, or close. */
+function Reminder({
+  sub: s,
+  days: d,
+  client: c,
+  account,
+  where,
+  now,
+  onRenew,
+  onClose,
+  onSent,
+}: {
+  sub: Sub;
+  days: number;
+  client?: Client;
+  account?: Account;
+  where: string;
+  now: string;
+  onRenew: () => void;
+  onClose: () => void;
+  onSent: () => void;
+}) {
+  const { data, toast } = useStore();
+  const [open, setOpen] = useState(false);
+  const text = subMessage(d < 0 ? "ended" : "renew", data.settings, { client: c, product: s.product, end: s.end_date, account, profile: s.profile });
+  const target = contact(c, text);
+  const sentToday = s.reminded_on === now;
   return (
     <article className="box pad col" style={{ gap: 10 }}>
       <div className="row">
-        <span className="avatar" style={{ width: 44, height: 44, background: "var(--lilac)" }}>
-          <Icon name="swap" size={22} />
-        </span>
+        <Avatar letter={initial(c)} bg={TINT[s.product] ?? "var(--white)"} />
         <div className="col grow">
-          <a href={`#/client/${sub.client_id}`} className="b" style={{ fontSize: 15 }}>
-            بدّل {clientName(c)} لحساب جديد
+          <a href={`#/client/${s.client_id}`} className="b" style={{ fontSize: 16 }}>
+            {clientName(c)}
           </a>
-          <span className="small muted">
-            <span dir="ltr">{sub.product}</span> {monthsLabel(sub.months)} · بدا الشهر {month} من {sub.months}
-          </span>
+          <Phone value={c?.name ? displayPhone(c.phone) : ""} className="small muted" />
         </div>
+        <ProductChip product={s.product} />
       </div>
-      {target ? (
-        <>
-          <div className="row between b" style={{ padding: "8px 10px", background: "var(--paper)", border: "2px dashed var(--ink)", fontSize: 13 }}>
-            <span>
-              {from?.label ?? "؟"}
-              {sub.profile ? ` · بروفايل ${sub.profile}` : ""}
+      <div className="col">
+        <span className="row b wrap" style={{ gap: 6, fontSize: 14 }}>
+          <span className="dot" style={{ background: d < 0 ? "var(--ink)" : d === 0 ? "var(--coral)" : "var(--yellow)" }} />
+          {d === 0 ? "يكمّل اليوم" : daysLabel(d)} · {fmtShort(s.end_date)}
+          {s.reminded_on && (
+            <span className="chip" style={{ background: "var(--mint)", fontSize: 11, padding: "0 6px" }}>
+              ✓ تفكّر {sentToday ? "اليوم" : fmtShort(s.reminded_on)}
             </span>
-            <span aria-hidden="true">←</span>
-            {slots.length > 1 ? (
-              <select
-                aria-label="الحساب الجديد"
-                className="input"
-                style={{ minHeight: 40, width: "auto", fontSize: 13, padding: "0 6px" }}
-                value={pick}
-                onChange={(e) => setPick(Number(e.target.value))}
-              >
-                {slots.map((sl, i) => (
-                  <option key={sl.account.id + sl.profile} value={i}>
-                    {sl.account.label} · بروفايل {sl.profile}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span>
-                {target.account.label} · بروفايل {target.profile}
-              </span>
-            )}
-          </div>
-          <div className="grid2">
-            {link ? (
-              <a
-                className="btn btn-m"
-                href={link.href}
-                target="_blank"
-                rel="noreferrer"
-                onClick={() => {
-                  if (link.copyFirst) void copyText(text);
-                  void apply(false);
-                }}
-              >
-                <Icon name="chat" size={18} />
-                بدّل وابعثلو
-              </a>
-            ) : (
-              <button className="btn btn-m" onClick={() => void copyText(text).then(() => apply(false))}>
-                بدّل وانسخ الرسالة
-              </button>
-            )}
-            <button className="btn" onClick={() => void apply(true)}>
-              بدّلتو من قبل
-            </button>
-          </div>
-        </>
-      ) : (
-        <div className="empty small">
-          ما كاين حتى بروفايل فارغ في حساب آخر تاع <span dir="ltr">{sub.product}</span>. زيد حساب جديد من «الزبائن».
-          <button className="btn" onClick={() => void apply(true)}>
-            بدّلتو من قبل
+          )}
+        </span>
+        <span className="small muted">
+          {[monthsLabel(s.months), where, s.devices > 1 ? `×${s.devices} أجهزة` : "", s.price ? money(s.price) : ""].filter(Boolean).join(" · ")}
+        </span>
+      </div>
+      <div className="grid2">
+        {target ? (
+          <a
+            className={"btn " + (sentToday ? "" : "btn-m")}
+            href={target.href}
+            target="_blank"
+            rel="noreferrer"
+            onClick={() => {
+              if (target.copyFirst) void copyText(text);
+              onSent();
+            }}
+          >
+            <Icon name="chat" size={18} />
+            {sentToday ? "عاود فكّرو" : "فكّرو"}
+          </a>
+        ) : (
+          <button className="btn btn-m" onClick={() => void copyText(text).then((ok) => (ok ? (toast("تنسخت الرسالة"), onSent()) : toast("ما قدرتش ننسخ")))}>
+            <Icon name="copy" size={18} />
+            انسخ الرسالة
           </button>
+        )}
+        <button className="btn btn-y" onClick={onRenew}>
+          <Icon name="refresh" size={18} />
+          جدّد
+        </button>
+      </div>
+      <div className="row between" style={{ margin: "-6px 0" }}>
+        <button className="btn-plain" style={{ paddingInline: 0 }} aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Icon name="edit" size={15} />
+          شوف الرسالة
+        </button>
+        {d <= 0 && (
+          <button className="btn-plain" style={{ paddingInline: 0 }} onClick={onClose}>
+            <Icon name="x" size={15} />
+            ما يجددش
+          </button>
+        )}
+      </div>
+      {open && (
+        <div style={{ paddingTop: 12, borderTop: "2px dashed var(--ink)" }}>
+          <MessageBox client={c} initial={text} onSent={onSent} />
         </div>
       )}
     </article>
+  );
+}
+
+function Chore({ href, icon, bg, title, sub, action }: { href?: string; icon: string; bg: string; title: string; sub: string; action?: ReactNode }) {
+  const inner = (
+    <>
+      <span className="avatar" style={{ width: 40, height: 40, background: bg, color: bg === "var(--ink)" ? "var(--yellow)" : "var(--ink)" }}>
+        <Icon name={icon} size={20} />
+      </span>
+      <span className="col grow">
+        <span className="b" style={{ fontSize: 15 }}>
+          {title}
+        </span>
+        <span className="small muted">{sub}</span>
+      </span>
+      {action ?? <Icon name="chevron" />}
+    </>
+  );
+  const style = { minHeight: 60, padding: "8px 12px" };
+  return href ? (
+    <a href={href} className="row" style={style}>
+      {inner}
+    </a>
+  ) : (
+    <div className="row" style={style}>
+      {inner}
+    </div>
   );
 }

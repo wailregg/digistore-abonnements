@@ -92,6 +92,24 @@ const PATHS: Record<string, ReactNode> = {
   ),
   download: <path d="M12 3v12M7 10l5 5 5-5M4 21h16" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14" />,
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+  undo: (
+    <>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+    </>
+  ),
+  tag: (
+    <>
+      <path d="M3 12V3h9l9 9-9 9z" />
+      <path d="M7.5 7.5h.01" />
+    </>
+  ),
   folder: <path d="M3 6h7l2 2h9v12H3z" />,
 };
 

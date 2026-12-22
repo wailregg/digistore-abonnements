@@ -26,9 +26,11 @@ export function demoData(): Data {
     created_at: ts,
   });
   const a1 = acc("Netflix", "حساب 1", "compte1@example.com", 21);
-  const a2 = acc("Netflix", "حساب 2", "compte2@example.com", 7);
+  const a2 = acc("Netflix", "حساب 2", "compte2@example.com", 0);
   const a3 = acc("Netflix", "حساب 3", "compte3@example.com", 28);
-  const accounts = [a1, a2, a3];
+  const a4 = acc("Netflix", "حساب 4", "compte4@example.com", -12);
+  const a5: Account = { ...acc("Prime Video", "حساب 1", "prime1@example.com", 12, 1), profiles: 1 };
+  const accounts = [a1, a2, a3, a4, a5];
 
   const clients: Client[] = [];
   const subs: Sub[] = [];
@@ -55,7 +57,7 @@ export function demoData(): Data {
       account_id: o.account_id ?? null,
       profile: o.profile ?? null,
       devices: o.devices ?? 1,
-      price: o.price ?? 1000,
+      price: o.price === undefined ? 1000 : o.price,
       paid: o.paid ?? true,
       pay_method: o.pay_method ?? "BaridiMob",
       last_move: o.last_move ?? null,
@@ -88,6 +90,10 @@ export function demoData(): Data {
   sub(person("خالد", "0667002388"), "Shahid VIP", -15, { price: 800, paid: false });
   sub(person("أكرم", "@akira.dz", "TikTok"), "Crunchyroll", -24, { price: 700 });
   sub(person("سمير", "0657009033"), "Paramount+", -33, { price: 900 });
+
+  sub(person("أمين", "0561003344"), "Prime Video", -18, { account_id: a5.id, profile: 1, price: 900 });
+  sub(person("ريم", "0671005566"), "Netflix", -31, { account_id: a3.id, profile: 2, price: null });
+  sub(person("هشام", "0772008899"), "Netflix", -40, { account_id: a4.id, profile: 1, price: null });
 
   return {
     clients,

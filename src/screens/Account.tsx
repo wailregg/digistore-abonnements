@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useStore } from "../lib/store";
 import { daysLabel, fmtFull, fmtLong, fmtShort, today } from "../lib/dates";
-import { accountEnd, accountLife, clientName, currentSubs, devicesUsed, fillTemplate, isActive, money, profileUse, TONE_BG, toneOf, uid } from "../lib/logic";
+import { accountEnd, accountLife, clientName, currentSubs, devicesUsed, fillTemplate, isActive, money, profileUse, subMessage, TONE_BG, toneOf, uid } from "../lib/logic";
+import { useDayState } from "../lib/dayState";
 import { displayPhone } from "../lib/phone";
 import { contact } from "../lib/contact";
 import type { TemplateKey } from "../lib/types";
@@ -14,7 +15,7 @@ export function AccountScreen({ id }: { id: string }) {
   const a = data.accounts.find((x) => x.id === id);
   const [showPass, setShowPass] = useState(false);
   const [tpl, setTpl] = useState<TemplateKey>("down");
-  const [sent, setSent] = useState<Record<string, boolean>>({});
+  const [sentBy, setSentBy] = useDayState<Record<string, string[]>>("sent:" + id, {});
   const [editing, setEditing] = useState(false);
   const [renewing, setRenewing] = useState(false);
 
@@ -28,6 +29,7 @@ export function AccountScreen({ id }: { id: string }) {
       </div>
     );
 
+  const sent = sentBy[tpl] ?? [];
   const cur = currentSubs(data.subs);
   const subs = cur
     .filter((s) => s.account_id === a.id && isActive(s, now))
@@ -166,8 +168,12 @@ export function AccountScreen({ id }: { id: string }) {
             </span>
             <span style={{ fontSize: 13, lineHeight: 1.7, fontWeight: 600 }}>
               {beyond.map((s) => `${clientName(clients.get(s.client_id))} ${fmtShort(s.end_date)}`).join(" · ")}. جدّد الحساب عند المورّد قبل{" "}
-              {fmtShort(life!.end)}، ولا بدّلهم لحساب آخر من البطاقة تاعهم.
+              {fmtShort(life!.end)}، ولا انقلهم لحساب آخر.
             </span>
+            <a className="btn btn-y" href={`#/move/${a.id}`}>
+              <Icon name="swap" size={18} />
+              انقلهم لحساب آخر
+            </a>
           </div>
         </section>
       )}
@@ -177,35 +183,25 @@ export function AccountScreen({ id }: { id: string }) {
         <Seg
           options={[
             { value: "down" as TemplateKey, label: "الحساب طاح" },
-            { value: "move" as TemplateKey, label: "تبدّل الحساب" },
+            { value: "welcome" as TemplateKey, label: "معلومات الحساب" },
             { value: "renew" as TemplateKey, label: "تذكير التجديد" },
           ]}
           value={tpl}
-          onChange={(v) => {
-            setTpl(v);
-            setSent({});
-          }}
+          onChange={setTpl}
         />
         <p className="msg">
-          {fillTemplate(data.settings.templates[tpl], { name: "{الاسم}", product: a.product, email: a.email, password: a.password ? "••••••" : "", profile: "{البروفايل}" })}
+          {fillTemplate(data.settings.templates[tpl].replace("{النهاية}", "(النهاية تاعو)"), { name: "{الاسم}", product: a.product, email: a.email, password: a.password && a.profiles === 1 ? "••••••" : "", profile: "{البروفايل}", code: "{الكود}" })}
         </p>
         <span className="bb">
-          تبعثت لـ {Object.values(sent).filter(Boolean).length} من {subs.length} زبائن
+          تبعثت لـ {subs.filter((s) => sent.includes(s.id)).length} من {subs.length} زبائن
         </span>
         <div className="box divide">
           {subs.length === 0 && <div className="pad small">ما كاين حتى زبون نشط في هذا الحساب.</div>}
           {subs.map((s) => {
             const c = clients.get(s.client_id);
-            const text = fillTemplate(data.settings.templates[tpl], {
-              name: c?.name,
-              product: a.product,
-              end: s.end_date,
-              email: a.email,
-              password: a.password,
-              profile: s.profile,
-            });
+            const text = subMessage(tpl, data.settings, { client: c, product: a.product, end: s.end_date, account: a, profile: s.profile });
             const t = contact(c, text);
-            const done = !!sent[s.id];
+            const done = sent.includes(s.id);
             return (
               <div key={s.id} className="row" style={{ minHeight: 58, padding: "6px 12px" }}>
                 <span className="slot" style={{ background: "var(--yellow)" }}>
@@ -226,7 +222,7 @@ export function AccountScreen({ id }: { id: string }) {
                     rel="noreferrer"
                     onClick={() => {
                       if (t.copyFirst) void copyText(text);
-                      setSent((x) => ({ ...x, [s.id]: true }));
+                      setSentBy((x) => ({ ...x, [tpl]: [...new Set([...(x[tpl] ?? []), s.id])] }));
                     }}
                   >
                     {done ? "تبعثت ✓" : "ابعث"}
@@ -245,15 +241,19 @@ export function AccountScreen({ id }: { id: string }) {
           className="btn-plain"
           style={{ alignSelf: "flex-start", color: "#b3261e" }}
           onClick={() => {
-            if (confirm(`تحبس ${a.label}؟ يختفي من القوائم، والسجل يبقى.`))
-              void update("accounts", a.id, { archived: true }).then(() => {
-                toast("تحبس الحساب");
-                location.hash = `#/clients?p=${encodeURIComponent(a.product)}`;
-              });
+            if (a.archived) return void update("accounts", a.id, { archived: false }).then(() => toast("رجع الحساب للقوائم"), () => undefined);
+            if (confirm(`تخبّي ${a.label}؟ يختفي من القوائم، والسجل يبقى.`))
+              void update("accounts", a.id, { archived: true }).then(
+                () => {
+                  toast("تخبّى الحساب");
+                  location.hash = `#/clients?p=${encodeURIComponent(a.product)}`;
+                },
+                () => undefined,
+              );
           }}
         >
-          <Icon name="trash" size={16} />
-          حبّس هذا الحساب
+          <Icon name="folder" size={16} />
+          {a.archived ? "رجّع هذا الحساب للقوائم" : "خبّي هذا الحساب"}
         </button>
         {subs.length === 0 && (
           <button

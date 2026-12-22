@@ -1,17 +1,21 @@
 import { useState } from "react";
 import { useStore } from "../lib/store";
-import { daysLabel, diffDays, fmtDayMonth, fmtFull, fmtLong, monthsLabel, today } from "../lib/dates";
-import { TINT, clientName, currentSubs, daysLeft, fillTemplate, initial, renewalCount, replacements, toneOf, TONE_BG, SOURCES } from "../lib/logic";
+import { daysLabel, diffDays, fmtDayMonth, fmtFull, fmtLong, fmtShort, monthsLabel, today } from "../lib/dates";
+import { TINT, clientName, currentSubs, daysLeft, initial, money, renewalCount, replacements, subMessage, toneOf, TONE_BG, SOURCES } from "../lib/logic";
 import { displayPhone, isHandle, normPhone, waPickLink } from "../lib/phone";
 import { contact } from "../lib/contact";
+import type { TemplateKey } from "../lib/types";
 import { MessageBox } from "../components";
+import { MoveSheet, RenewSheet } from "../sheets";
 import { Avatar, copyText, Header, Icon, Nav, Phone, ProductChip, Seg, Sheet } from "../ui";
 
 export function ClientCard({ id }: { id: string }) {
   const { data, update, remove, toast } = useStore();
   const now = today();
   const c = data.clients.find((x) => x.id === id);
-  const [msgFor, setMsgFor] = useState<string | null>(null);
+  const [msgFor, setMsgFor] = useState<{ id: string; key: TemplateKey } | null>(null);
+  const [renewing, setRenewing] = useState<string | null>(null);
+  const [moving, setMoving] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [noteEdit, setNoteEdit] = useState(false);
   const [note, setNote] = useState(c?.note ?? "");
@@ -36,6 +40,8 @@ export function ClientCard({ id }: { id: string }) {
   const renewals = renewalCount(c.id, data.subs);
   const first = all.length ? all[all.length - 1].start_date : null;
   const wa = contact(c, "");
+  const spent = all.filter((s) => s.paid).reduce((n, s) => n + (s.price ?? 0), 0);
+  const toggle = (id: string, key: TemplateKey) => setMsgFor((m) => (m?.id === id && m.key === key ? null : { id, key }));
 
   return (
     <div className="app">
@@ -44,10 +50,11 @@ export function ClientCard({ id }: { id: string }) {
           <Avatar letter={initial(c)} bg="var(--mint)" size={64} />
           <div className="col grow">
             <h1>{clientName(c)}</h1>
-            <Phone value={displayPhone(c.phone)} className="b" />
+            <Phone value={c.name ? displayPhone(c.phone) : ""} className="b" />
             <span className="small" style={{ color: "#3d3b34" }}>
-              {first ? `زبون من ${fmtDayMonth(first)} · ${all.length} مشتريات` : "ما شرا والو مازال"}
+              {first ? `زبون من ${fmtDayMonth(first)} · ${all.length === 1 ? "شرا مرة وحدة" : `شرا ${all.length} مرات`}` : "ما شرا والو مازال"}
               {c.source ? ` · جا من ${c.source}` : ""}
+              {spent > 0 ? ` · خلّص ${money(spent)} في المجموع` : ""}
             </span>
             {renewals >= 3 && (
               <span className="chip row" style={{ alignSelf: "flex-start", marginTop: 4, gap: 4, background: "var(--ink)", color: "var(--yellow)" }}>
@@ -104,7 +111,8 @@ export function ClientCard({ id }: { id: string }) {
           const a = s.account_id ? accounts.get(s.account_id) : undefined;
           const total = diffDays(s.start_date, s.end_date);
           const passed = Math.min(total, Math.max(0, diffDays(s.start_date, now)));
-          const tpl = d < 0 ? "ended" : !s.paid ? "pay" : "renew";
+          const tpl: TemplateKey = !s.paid ? "pay" : d < 0 ? "ended" : "renew";
+          const open = msgFor?.id === s.id ? msgFor.key : null;
           return (
             <div key={s.id} className="box" style={{ boxShadow: "5px 5px 0 var(--ink)" }}>
               <div className="row between" style={{ padding: "12px 14px", borderBottom: "2px solid var(--ink)" }}>
@@ -135,44 +143,68 @@ export function ClientCard({ id }: { id: string }) {
               </div>
               <div className="grid2" style={{ gap: 0 }}>
                 <Cell label="الحساب" value={a ? (a.email || a.label) : "—"} ltr={!!a?.email} />
-                <Cell label="الدفع" value={`${s.pay_method || "—"} · ${s.paid ? "خلّص" : "ما خلّصش"}${s.price ? ` · ${s.price} دج` : ""}`} side />
+                <Cell label="الدفع" value={`${s.pay_method || "—"} · ${s.paid ? "خلّص" : "ما خلّصش"}${s.price ? ` · ${money(s.price)}` : " · بلا سعر"}`} side />
                 <Cell label="الأجهزة" value={s.devices > 1 ? `×${s.devices} أجهزة` : "جهاز واحد"} last />
                 <Cell label="ملاحظة" value={s.note || "—"} side last />
               </div>
+              {(s.reminded_on || s.closed_on) && (
+                <div className="row wrap small b" style={{ padding: "8px 12px", borderTop: "2px solid var(--ink)", background: "var(--paper)" }}>
+                  {s.reminded_on && <span>✓ تفكّر نهار {fmtShort(s.reminded_on)}</span>}
+                  {s.closed_on && (
+                    <span className="row grow between">
+                      قالك ما يجددش ({fmtShort(s.closed_on)})
+                      <button className="btn-plain" style={{ minHeight: 32, textDecoration: "underline" }} onClick={() => void update("subscriptions", s.id, { closed_on: null }).then(() => toast("رجع للقائمة"), () => undefined)}>
+                        رجّعو
+                      </button>
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="grid2" style={{ padding: 12, borderTop: "2px solid var(--ink)" }}>
-                <a className="btn btn-y" href={`#/add?renew=${s.id}`} style={{ flexDirection: "column", gap: 0, minHeight: 52 }}>
-                  <span>جدّد {monthsLabel(s.months)}</span>
-                </a>
-                <button className="btn btn-m" onClick={() => setMsgFor(msgFor === s.id ? null : s.id)}>
+                <button className="btn btn-y" style={{ minHeight: 52 }} onClick={() => setRenewing(s.id)}>
+                  <Icon name="refresh" size={18} />
+                  جدّد
+                </button>
+                <button className="btn btn-m" aria-expanded={open === tpl} onClick={() => toggle(s.id, tpl)}>
                   <Icon name="chat" size={18} />
                   {tpl === "pay" ? "ذكّرو بالخلاص" : "ابعث تذكير"}
                 </button>
                 {!s.paid && (
-                  <button
-                    className="btn"
-                    onClick={() => void update("subscriptions", s.id, { paid: true }).then(() => toast("تسجّل: خلّص"))}
-                  >
+                  <button className="btn" onClick={() => void update("subscriptions", s.id, { paid: true }).then(() => toast("تسجّل: خلّص"), () => undefined)}>
                     <Icon name="check" size={18} />
                     خلّص
                   </button>
                 )}
+                {a && d >= 0 && (
+                  <button className="btn" aria-expanded={open === "welcome"} onClick={() => toggle(s.id, "welcome")}>
+                    <Icon name="lock" size={18} />
+                    عاود ابعث الحساب
+                  </button>
+                )}
+                {d >= 0 && (
+                  <button className="btn" onClick={() => setMoving(s.id)}>
+                    <Icon name="swap" size={18} />
+                    {a ? "بدّلو الحساب" : "حطو في حساب"}
+                  </button>
+                )}
                 <a className="btn" href={`#/add?edit=${s.id}`}>
                   <Icon name="edit" size={18} />
-                  بدّل
+                  صحّح المعلومات
                 </a>
+                {d <= 0 && !s.closed_on && (
+                  <button className="btn" onClick={() => void update("subscriptions", s.id, { closed_on: now }).then(() => toast("خرج من قائمة التذكير"), () => undefined)}>
+                    <Icon name="x" size={18} />
+                    ما يجددش
+                  </button>
+                )}
               </div>
-              {msgFor === s.id && (
+              {open && (
                 <div style={{ padding: 12, borderTop: "2px dashed var(--ink)" }}>
                   <MessageBox
+                    key={open}
                     client={c}
-                    initial={fillTemplate(data.settings.templates[tpl], {
-                      name: c.name,
-                      product: s.product,
-                      end: s.end_date,
-                      email: a?.email,
-                      password: a?.password,
-                      profile: s.profile,
-                    })}
+                    initial={subMessage(open, data.settings, { client: c, product: s.product, end: s.end_date, account: a, profile: s.profile })}
+                    onSent={open === "renew" || open === "ended" ? () => void update("subscriptions", s.id, { reminded_on: now }).catch(() => undefined) : undefined}
                   />
                 </div>
               )}
@@ -197,14 +229,14 @@ export function ClientCard({ id }: { id: string }) {
                     <span dir="ltr">{s.product}</span> {monthsLabel(s.months)}
                     {a ? ` · ${a.label}` : ""}
                     {s.profile ? ` · بروفايل ${s.profile}` : ""}
-                    {s.price ? ` · ${s.price} دج` : ""}
+                    {s.price ? ` · ${money(s.price)}` : ""}
                   </span>
                 </div>
                 <button
                   className="btn-plain"
                   aria-label="امسح هذا الشراء"
                   onClick={() => {
-                    if (confirm("تمسح هذا الشراء من السجل؟")) void remove("subscriptions", s.id).then(() => toast("تمسح"));
+                    if (confirm("تمسح هذا الشراء من السجل؟ إذا غلطت، يرجع من الإعدادات، «سجل التغييرات».")) void remove("subscriptions", s.id).then(() => toast("تمسح"), () => undefined);
                   }}
                 >
                   <Icon name="trash" size={16} />
@@ -248,7 +280,7 @@ export function ClientCard({ id }: { id: string }) {
           className="btn-plain"
           style={{ alignSelf: "flex-start", color: "#b3261e" }}
           onClick={() => {
-            if (confirm(`تمسح ${clientName(c)} وكل السجل تاعو؟ ما يرجعش.`))
+            if (confirm(`تمسح ${clientName(c)} وكل السجل تاعو؟ إذا غلطت، يرجع من الإعدادات، «سجل التغييرات».`))
               void remove("clients", c.id).then(() => {
                 toast("تمسح الزبون");
                 location.hash = "#/clients";
@@ -260,6 +292,8 @@ export function ClientCard({ id }: { id: string }) {
         </button>
       </section>
 
+      {renewing && <RenewSheet id={renewing} onClose={() => setRenewing(null)} />}
+      {moving && <MoveSheet id={moving} onClose={() => setMoving(null)} />}
       {editing && <EditClient id={c.id} onClose={() => setEditing(false)} />}
       <Nav active="clients" />
     </div>

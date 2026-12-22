@@ -429,6 +429,10 @@ legend {
   font-size: 16px;
   font-weight: 700;
 }
+.input[inputmode="numeric"] {
+  direction: ltr;
+  text-align: right;
+}
 .input:focus {
   box-shadow: 3px 3px 0 var(--ink);
 }
@@ -544,6 +548,18 @@ textarea.input {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+/* The main button of a sheet stays in reach, and a short message never covers it. */
+.sheet .btn-big {
+  position: sticky;
+  bottom: 0;
+}
+body:has(.sheet) .toast {
+  bottom: auto;
+  top: calc(16px + env(safe-area-inset-top));
+}
+.sheet .grid2 > .btn:only-child {
+  grid-column: 1 / -1;
 }
 .center {
   min-height: 100dvh;

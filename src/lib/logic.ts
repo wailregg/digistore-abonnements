@@ -1,55 +1,32 @@
 import type { Account, Client, Data, Settings, Sub, TemplateKey } from "./types";
 import { addDays, diffDays, fmtShort } from "./dates";
+import { DEFAULT_PRICES, PRODUCTS as ALL_PRODUCTS } from "./catalog";
 
-export const PRODUCTS = [
-  "Netflix",
-  "Shahid VIP",
-  "Disney+",
-  "HBO Max",
-  "Crunchyroll",
-  "Paramount+",
-  "Spotify",
-  "Telegram Premium",
-  "Claude Pro",
-  "Chess.com",
-  "Google Gemini",
-  "Perplexity Pro",
-] as const;
-
-export const TINT: Record<string, string> = {
-  Netflix: "var(--coral)",
-  "Shahid VIP": "var(--mint)",
-  "Disney+": "var(--sky)",
-  "HBO Max": "var(--lilac)",
-  Crunchyroll: "var(--yellow)",
-  "Paramount+": "var(--sky)",
-  Spotify: "var(--mint)",
-  "Telegram Premium": "var(--sky)",
-  "Claude Pro": "var(--yellow)",
-  "Chess.com": "var(--mint)",
-  "Google Gemini": "var(--sky)",
-  "Perplexity Pro": "var(--lilac)",
-};
+export { PRODUCTS, TINT } from "./catalog";
 
 export const PAY_METHODS = ["BaridiMob", "CCP", "RedotPay", "Binance"];
 export const SOURCES = ["Instagram", "TikTok", "الموقع", "صاحبو", "آخر"];
 
 export const DEFAULT_SETTINGS: Settings = {
   default_device_limit: 5,
+  prices: DEFAULT_PRICES,
+  remind_before: 0,
   templates: {
-    welcome:
-      "السلام عليكم {الاسم}، مرحبا بيك في DigiStore. هذي معلومات {الاشتراك}: الإيميل {الإيميل} · البروفايل {البروفايل}. ينتهي نهار {النهاية}.",
+    // The way he has always sent an account: the e-mail, the profile and its code.
+    welcome: "{الإيميل}\n\nPassword : {كلمة السر}\n\nProfile {البروفايل}\n\nCode de profile {الكود}",
     renew: "السلام عليكم {الاسم}، اشتراك {الاشتراك} تاعك يكمّل نهار {النهاية}. تحب نجددهولك؟ DigiStore",
+    renewed: "يعطيك الصحة {الاسم}، اشتراك {الاشتراك} تاعك تجدّد. يكمّل نهار {النهاية}. DigiStore",
     ended: "السلام عليكم {الاسم}، اشتراك {الاشتراك} تاعك كمّل نهار {النهاية}. إذا تحب ترجعو، نجددهولك اليوم. DigiStore",
-    move: "السلام عليكم {الاسم}، بدّلناك لحساب جديد: الإيميل {الإيميل} · البروفايل {البروفايل}. الاشتراك تاعك ما تبدّل فيه والو. DigiStore",
+    move: "السلام عليكم {الاسم}، بدّلناك لحساب جديد. الاشتراك تاعك ما تبدّل فيه والو، يكمّل نهار {النهاية}.\n\n{الإيميل}\n\nPassword : {كلمة السر}\n\nProfile {البروفايل}\n\nCode de profile {الكود}",
     pay: "السلام عليكم {الاسم}، مازال خلاص {الاشتراك} ما وصلنيش. تقدر تبعثو بـ BaridiMob ولا CCP. يعطيك الصحة. DigiStore",
     down: "السلام عليكم {الاسم}، كاين مشكل صغير في حساب {الاشتراك}. راني نصلّح فيه ويرجع في دقايق. سمحلي على الإزعاج. DigiStore",
   },
 };
 
 export const TEMPLATE_INFO: { key: TemplateKey; title: string; hint: string }[] = [
-  { key: "welcome", title: "ترحيب (فيه الحساب)", hint: "بعد البيع" },
+  { key: "welcome", title: "التسليم (الإيميل والبروفايل)", hint: "بعد البيع" },
   { key: "renew", title: "تذكير التجديد", hint: "نهار النهاية" },
+  { key: "renewed", title: "تجدّد الاشتراك", hint: "بعد ما يخلّص" },
   { key: "ended", title: "كمّل وما جدّدش", hint: "بعد النهاية" },
   { key: "move", title: "تبديل الحساب", hint: "كل 30 يوم" },
   { key: "pay", title: "تذكير بالخلاص", hint: "ما خلّصش" },
@@ -267,22 +244,114 @@ export function initial(c: Client | undefined): string {
   return c.name.trim().charAt(0).toUpperCase();
 }
 
-export function fillTemplate(
-  tpl: string,
-  v: { name?: string; product?: string; end?: string; email?: string; password?: string; profile?: string | number | null },
-): string {
+export type MessageVars = {
+  name?: string;
+  product?: string;
+  end?: string;
+  email?: string;
+  password?: string;
+  profile?: string | number | null;
+  code?: string;
+};
+
+/**
+ * Fills a message. A line that only talks about the account (e-mail, password, profile, code) disappears
+ * when none of it is known, so a Netflix message has no empty "Password" line.
+ */
+export function fillTemplate(tpl: string, v: MessageVars): string {
+  const profile = v.profile != null && v.profile !== "" ? String(v.profile) : "";
+  const account: Record<string, string> = {
+    "{الإيميل}": v.email || "",
+    "{كلمة السر}": v.password || "",
+    "{البروفايل}": profile,
+    "{الكود}": v.code || "",
+  };
+  const several = tpl.includes("\n");
   return tpl
-    .replace(/\s?\{الاسم\}/g, v.name ? " " + v.name : "")
-    .replace(/\{الاشتراك\}/g, v.product ?? "")
-    .replace(/\{النهاية\}/g, v.end ? fmtShort(v.end) : "")
-    .replace(/\{الإيميل\}/g, v.email || "…")
-    .replace(/\{كلمة السر\}/g, v.password || "…")
-    .replace(/\{البروفايل\}/g, v.profile != null && v.profile !== "" ? String(v.profile) : "…")
-    .replace(/ ،/g, "،");
+    .split("\n")
+    .filter((line) => {
+      const used = Object.keys(account).filter((k) => line.includes(k));
+      return !several || used.length === 0 || used.some((k) => account[k]);
+    })
+    .map((line) => {
+      let out = line
+        .replace(/\s?\{الاسم\}/g, v.name ? " " + v.name : "")
+        .replace(/\{الاشتراك\}/g, v.product ?? "")
+        .replace(/\{النهاية\}/g, v.end ? fmtShort(v.end) : "");
+      for (const k of Object.keys(account)) out = out.split(k).join(account[k] || "…");
+      return out.replace(/ ،/g, "،");
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
+/** The code he gives to every profile: 1111 for profile 1, 5555 for profile 5. */
+export function profileCode(profile: number | null | undefined): string {
+  return profile && profile >= 1 && profile <= 9 ? String(profile).repeat(4) : "";
+}
+
+/** A ready message about a sale: who, what, until when, and where he is. */
+export function subMessage(
+  key: TemplateKey,
+  settings: Settings,
+  o: { client?: Client; name?: string; product: string; end?: string; account?: Account; profile?: number | null },
+): string {
+  const tpl = settings.templates[key];
+  // In an account with several profiles the client gets a profile, not the password, unless he wrote it in his own text.
+  const hide = !!o.account && o.account.profiles > 1 && tpl === DEFAULT_SETTINGS.templates[key];
+  return fillTemplate(tpl, {
+    name: o.name ?? o.client?.name,
+    product: o.product,
+    end: o.end,
+    email: o.account?.email,
+    password: hide ? "" : o.account?.password,
+    profile: o.profile,
+    code: profileCode(o.profile),
+  });
+}
+
+/** Usual price of a sale, or null when the list has none. */
+export function listPrice(settings: Settings, product: string, months: number, devices = 1): number | null {
+  if (devices !== 1) return null;
+  return settings.prices[product]?.[String(months)] ?? null;
+}
+
+/** Sales still followed: the current ones he did not close. */
+export function openSubs(subs: Sub[]): Sub[] {
+  return currentSubs(subs).filter((s) => !s.closed_on);
+}
+
+/** Products in use, the most sold first, then the rest of the list. */
+export function productsOf(data: Pick<Data, "subs" | "accounts">): { used: string[]; rest: string[] } {
+  const n = new Map<string, number>();
+  for (const a of data.accounts) if (!a.archived) n.set(a.product, n.get(a.product) ?? 0);
+  for (const s of data.subs) n.set(s.product, (n.get(s.product) ?? 0) + 1);
+  const used = [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([p]) => p);
+  return { used, rest: ALL_PRODUCTS.filter((p) => !n.has(p)) };
+}
+
+/** "حساب 12" after "حساب 11", even when older ones were deleted. */
+export function nextLabel(accounts: Account[], product: string): string {
+  const n = accounts.filter((a) => a.product === product).map((a) => Number(a.label.match(/\d+/)?.[0] ?? 0));
+  return `حساب ${Math.max(0, ...n) + 1}`;
+}
+
+/** Profiles and device limit of a new account: like the last one of the same product. */
+export function newAccountShape(data: Data, product: string): { profiles: number; device_limit: number } {
+  const last = data.accounts.filter((a) => a.product === product).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  if (product === "Netflix") return { profiles: last?.profiles ?? 5, device_limit: data.settings.default_device_limit };
+  return last ? { profiles: last.profiles, device_limit: last.device_limit } : { profiles: 1, device_limit: 1 };
+}
+
+/** The space inside the number is U+00A0: with a normal one, Arabic text shows "14 500" as "500 14". */
 export function money(n: number): string {
-  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " دج";
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0") + " دج";
+}
+
+/** "بيعة وحدة", "3 بيعات", "12 بيعة". */
+export function count(n: number, one: string, few: string, many: string): string {
+  return n === 1 ? one : n >= 2 && n <= 10 ? `${n} ${few}` : `${n} ${many}`;
 }
 
 export function uid(): string {

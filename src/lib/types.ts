@@ -37,6 +37,8 @@ export type Sub = {
   paid: boolean;
   pay_method: string;
   last_move: string | null;
+  reminded_on?: string | null; // last day a reminder was sent to him
+  closed_on?: string | null; // he does not renew: out of the lists, kept in the history
   note: string;
   created_at: string;
 };
@@ -53,9 +55,14 @@ export type Expense = {
 export type Settings = {
   templates: Record<TemplateKey, string>;
   default_device_limit: number;
+  prices: Prices;
+  remind_before: number; // days before the end a reminder shows up (0 = the last day only)
 };
 
-export type TemplateKey = "welcome" | "renew" | "ended" | "move" | "pay" | "down";
+/** Usual price per product and number of months, one device. */
+export type Prices = Record<string, Record<string, number>>;
+
+export type TemplateKey = "welcome" | "renew" | "renewed" | "ended" | "move" | "pay" | "down";
 
 export type Data = {
   clients: Client[];
@@ -66,3 +73,14 @@ export type Data = {
 };
 
 export type Table = "clients" | "accounts" | "subscriptions" | "expenses";
+
+/** One line of the change log kept by the database. */
+export type Change = {
+  id: number;
+  at: string;
+  tbl: Table | "settings";
+  op: "INSERT" | "UPDATE" | "DELETE";
+  row_id: string;
+  old: Record<string, unknown> | null;
+  new: Record<string, unknown> | null;
+};

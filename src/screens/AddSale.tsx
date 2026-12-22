@@ -1,10 +1,13 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../lib/store";
 import { addDays, daysLabel, diffDays, endFor, fmtLong, fmtShort, monthsLabel, today } from "../lib/dates";
-import { PAY_METHODS, PRODUCTS, SOURCES, accountEnded, accountLife, clientName, currentSubs, daysLeft, devicesUsed, fillTemplate, freeSlots, isActive, profileUse, renewalId, uid } from "../lib/logic";
+import { PAY_METHODS, SOURCES, accountEnd, accountEnded, accountLife, clientName, currentSubs, daysLeft, devicesUsed, freeSlots, isActive, listPrice, money, newAccountShape, nextLabel, productsOf, profileUse, renewalId, subMessage, uid } from "../lib/logic";
+import { parsePaste, pasteIsEmpty } from "../lib/paste";
 import { displayPhone, normPhone, samePhone } from "../lib/phone";
 import { contact } from "../lib/contact";
 import type { Account, Client, Sub } from "../lib/types";
+import { AccountForm } from "../components";
+import { toPrice } from "../sheets";
 import { copyText, Icon, Seg } from "../ui";
 
 // auto = may be preselected. A shared profile or an account that is over at the supplier is his own choice, never ours.
@@ -39,12 +42,24 @@ export function AddSale({ query }: { query: URLSearchParams }) {
   const baseAccount = base?.account_id ? data.accounts.find((a) => a.id === base.account_id) : undefined;
   // A renewal does not go back into an account that is over at the supplier.
   const baseGone = !editSub && !!baseAccount && (baseAccount.archived || accountEnded(baseAccount, now));
+  // A place asked for by a link or by a pasted message.
+  const [wanted, setWanted] = useState<{ account: string; profile: number | null } | null>(
+    query.get("account") ? { account: query.get("account")!, profile: Number(query.get("profile")) || null } : null,
+  );
+  // An account that is not in the app yet: saved together with the sale.
+  const [fresh, setFresh] = useState<{ email: string; password: string; profile: number | null; cost: string } | null>(null);
+  const [accountForm, setAccountForm] = useState(false);
+  const [paste, setPaste] = useState("");
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteInfo, setPasteInfo] = useState<{ ok: boolean; lines: string[] } | null>(null);
+  const [allProducts, setAllProducts] = useState(false);
   const [slotKey, setSlotKey] = useState<string | null>(
     base && baseGone ? null : base ? `${base.account_id ?? ""}|${base.profile ?? ""}` : query.get("account") ? `${query.get("account")}|${query.get("profile") ?? ""}` : null,
   );
   const [devices, setDevices] = useState(base?.devices ?? 1);
   const [pay, setPay] = useState(base?.pay_method || "BaridiMob");
-  const [price, setPrice] = useState(base?.price != null ? String(base.price) : "");
+  // null = not touched: the usual price is shown and saved.
+  const [price, setPrice] = useState<string | null>(null);
   const [paid, setPaid] = useState(editSub ? editSub.paid : true);
   const [source, setSource] = useState<string | null>(null);
   const [note, setNote] = useState(editSub?.note ?? "");
@@ -92,15 +107,15 @@ export function AddSale({ query }: { query: URLSearchParams }) {
     // A client far from his end who buys again most likely wants a second profile, not the same one.
     const sameFirst = sameUsable && (!!base || daysLeft(same!, now) <= 7);
     if (sameFirst) out.push(sameSlot(true, "مقترح"));
-    const q = query.get("account");
-    if (q && accs.get(q) && !out.some((o) => o.account_id === q && String(o.profile ?? "") === (query.get("profile") ?? ""))) {
-      const qp = Number(query.get("profile")) || null;
+    const q = wanted?.account;
+    const qp = wanted?.profile ?? null;
+    if (q && accs.get(q)?.product === product && !out.some((o) => o.account_id === q && o.profile === qp)) {
       const others = othersIn(q, qp);
       out.push({
         account_id: q,
         profile: qp,
         label: "البروفايل اللي اخترت",
-        sub: `${accs.get(q)!.label} · بروفايل ${query.get("profile")}${others.length ? ` · مع ${others.join("، ")}` : ""}${life(accs.get(q)!)}`,
+        sub: `${accs.get(q)!.label} ${qp ? ` · بروفايل ${qp}` : ""}${others.length ? ` · مع ${others.join("، ")}` : ""}${life(accs.get(q)!)}`,
         tag: others.length ? "مشترك" : "فارغ",
         auto: true,
       });
@@ -116,7 +131,7 @@ export function AddSale({ query }: { query: URLSearchParams }) {
         auto: true,
       });
     }
-    if (sameUsable && !sameFirst) out.push(sameSlot(false, "تاعو"));
+    if (sameUsable && !sameFirst && !out.some((o) => o.account_id === same!.account_id && o.profile === same!.profile)) out.push(sameSlot(false, "تاعو"));
     // Profiles that already have someone: another client can share them.
     for (const a of accountsFor.slice().sort((x, y) => x.label.localeCompare(y.label, "ar", { numeric: true }))) {
       for (let p = 1; p <= a.profiles; p++) {
@@ -134,9 +149,9 @@ export function AddSale({ query }: { query: URLSearchParams }) {
     out.push({ account_id: null, profile: null, label: "بلا حساب", sub: "تختارو مبعد", tag: "", auto: true });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product, data, known?.id]);
+  }, [product, data, known?.id, wanted]);
 
-  const slot = slots.find((s) => `${s.account_id ?? ""}|${s.profile ?? ""}` === slotKey) ?? slots.find((s) => s.auto);
+  const slot = fresh ? undefined : slots.find((s) => `${s.account_id ?? ""}|${s.profile ?? ""}` === slotKey) ?? slots.find((s) => s.auto);
   const account = slot?.account_id ? data.accounts.find((a) => a.id === slot.account_id) : undefined;
   const sharedWith = slot ? othersIn(slot.account_id, slot.profile) : [];
   // Devices on the account once this sale is saved (the sub being edited or renewed is replaced, not added).
@@ -146,13 +161,86 @@ export function AddSale({ query }: { query: URLSearchParams }) {
   const accountOver = !!account && accountEnded(account, now);
   const monthOptions = [...new Set([1, 3, 6, 12, months])].sort((a, b) => a - b);
 
-  const welcome = fillTemplate(data.settings.templates.welcome, {
+  const usual = renewSub && months === renewSub.months && renewSub.price != null ? renewSub.price : listPrice(data.settings, product, months, devices);
+  const priceText = price ?? (editSub ? (editSub.price != null ? String(editSub.price) : "") : usual != null ? String(usual) : "");
+  const products = productsOf(data);
+  const shownProducts = [...new Set([...products.used, ...(allProducts ? products.rest : []), product])];
+  // The same sale twice on one day is nearly always a mistake; two profiles on purpose are possible.
+  const twin = !editSub && !!known && data.subs.find((s) => s.client_id === known.id && s.product === product && s.start_date === start);
+  const freshShape = newAccountShape(data, product);
+
+  function readPaste(text: string) {
+    setPaste(text);
+    if (!text.trim()) return setPasteInfo(null);
+    const p = parsePaste(text, data.accounts);
+    if (pasteIsEmpty(p)) return setPasteInfo({ ok: false, lines: ["ما لقيت حتى رقم ولا اشتراك ولا إيميل في هذا النص."] });
+    const lines: string[] = [];
+    if (p.phone && !fixedClient) {
+      setPhone(displayPhone(p.phone));
+      lines.push(`الزبون: ${displayPhone(p.phone)}`);
+    }
+    const prod = p.product ?? product;
+    if (p.product) {
+      setProduct(p.product);
+      lines.push(`الاشتراك: ${p.product}`);
+    }
+    if (p.months) {
+      setMonths(p.months);
+      lines.push(`المدة: ${monthsLabel(p.months)}`);
+    }
+    if (p.price != null) {
+      setPrice(String(p.price));
+      lines.push(`السعر: ${money(p.price)}`);
+    }
+    if (p.account) {
+      setFresh(null);
+      setWanted({ account: p.account.id, profile: p.profile });
+      setSlotKey(`${p.account.id}|${p.profile ?? ""}`);
+      lines.push(`الحساب: ${p.account.label}${p.profile ? ` · بروفايل ${p.profile}` : " · اختار البروفايل"}${p.account.archived ? " (مخبي)" : ""}`);
+    } else if (p.email) {
+      setFresh({ email: p.email, password: p.password, profile: p.profile, cost: "" });
+      lines.push(`حساب جديد ما كاينش في البرنامج: ${p.email}`);
+    } else if (p.product && p.product !== product) {
+      setSlotKey(null);
+      setFresh(null);
+    }
+    if (p.others.length) lines.push(`كاين تاني في الرسالة: ${p.others.join("، ")}. سجّل كل واحد وحدو${prod ? `، هذي بيعة ${prod}` : ""}.`);
+    setPasteInfo({ ok: true, lines });
+  }
+
+  async function pasteNow() {
+    setPasteOpen(true);
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t.trim()) readPaste(t);
+    } catch {
+      /* not allowed: he pastes in the box himself */
+    }
+  }
+
+  const freshAccount: Account | undefined = fresh
+    ? {
+        id: "new",
+        product,
+        label: nextLabel(data.accounts, product),
+        email: fresh.email,
+        password: fresh.password,
+        profiles: Math.max(freshShape.profiles, fresh.profile ?? 1),
+        device_limit: freshShape.device_limit,
+        supplier_end: accountEnd(now, 30),
+        note: "",
+        archived: false,
+        created_at: "",
+        activated_on: now,
+        days: 30,
+      }
+    : undefined;
+  const welcome = subMessage("welcome", data.settings, {
     name: nameValue,
     product,
     end,
-    email: account?.email,
-    password: account?.password,
-    profile: slot?.profile,
+    account: freshAccount ?? account,
+    profile: fresh ? fresh.profile : slot?.profile,
   });
   const welcomeTarget = contact(known ?? ({ phone: normPhone(phone) } as Client), welcome);
 
@@ -174,6 +262,20 @@ export function AddSale({ query }: { query: URLSearchParams }) {
       } else if ((name != null && name.trim() !== known!.name) || (source != null && source !== known!.source)) {
         await update("clients", clientId, { name: nameValue.trim(), source: sourceValue });
       }
+      let accountId = slot?.account_id ?? null;
+      let profile = slot?.profile ?? null;
+      if (fresh && freshAccount) {
+        accountId = uid();
+        profile = fresh.profile ?? (freshAccount.profiles === 1 ? 1 : null);
+        const created_at = new Date().toISOString();
+        await add("accounts", [{ ...freshAccount, id: accountId, created_at }]);
+        const cost = toPrice(fresh.cost);
+        if (cost) await add("expenses", [{ id: uid(), date: now, amount: cost, account_id: accountId, note: `شراء ${freshAccount.label}`, created_at }]);
+        // If the sale itself fails now, a second press must not make the account twice.
+        setFresh(null);
+        setWanted({ account: accountId, profile });
+        setSlotKey(`${accountId}|${profile ?? ""}`);
+      }
       const linked = renewSub ? renewalId(renewSub.id) : null;
       const newId = linked && !data.subs.some((s) => s.id === linked) ? linked : uid();
       const row: Omit<Sub, "id" | "created_at" | "last_move"> = {
@@ -182,10 +284,10 @@ export function AddSale({ query }: { query: URLSearchParams }) {
         months,
         start_date: start,
         end_date: end,
-        account_id: slot?.account_id ?? null,
-        profile: slot?.profile ?? null,
+        account_id: accountId,
+        profile,
         devices,
-        price: price.trim() ? Math.max(0, Math.round(Number(price.replace(/\s/g, "")) || 0)) : null,
+        price: toPrice(priceText),
         paid,
         pay_method: pay,
         note,
@@ -213,9 +315,32 @@ export function AddSale({ query }: { query: URLSearchParams }) {
           </a>
         </div>
         <p className="b" style={{ margin: 0, fontSize: 14, lineHeight: 1.6 }}>
-          اكتب الرقم، اختار الاشتراك والمدة. تاريخ النهاية يتحسب وحدو: 30 يوم لكل شهر.
+          {base ? "تاريخ النهاية يتحسب وحدو: 30 يوم لكل شهر." : "كوبيي الطلبية ولا الرسالة من واتساب، والبرنامج يعمّر وحدو. ولا عمّر بيدك."}
         </p>
+        {!base && (
+          <button type="button" className="btn btn-m" style={{ minHeight: 52 }} onClick={() => void pasteNow()}>
+            <Icon name="copy" size={18} />
+            الصق من واتساب
+          </button>
+        )}
       </header>
+
+      {!base && pasteOpen && (
+        <section className="sec" aria-label="الصق من واتساب" style={{ gap: 8 }}>
+          <label className="small b" htmlFor="paste">
+            الصق هنا: طلبية الزبون، الرقم، ولا الرسالة اللي بعثتلو فيها الإيميل
+          </label>
+          <textarea id="paste" className="input" rows={3} dir="auto" value={paste} onChange={(e) => readPaste(e.target.value)} />
+          {pasteInfo && (
+            <div className="col small b" role="status" style={{ gap: 4, padding: "10px 12px", border: "2px solid var(--ink)", background: pasteInfo.ok ? "var(--mint)" : "var(--coral)", lineHeight: 1.6, overflowWrap: "anywhere" }}>
+              {pasteInfo.ok && <span className="bb">عمّرنا هذا، شوفو قبل ما تسجّل:</span>}
+              {pasteInfo.lines.map((l) => (
+                <span key={l}>{l}</span>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       <form className="sec" style={{ gap: 18 }} onSubmit={(e) => e.preventDefault()}>
         <div className="field">
@@ -256,7 +381,7 @@ export function AddSale({ query }: { query: URLSearchParams }) {
         <fieldset>
           <legend className="legend">الاشتراك</legend>
           <div className="grid3">
-            {PRODUCTS.map((p) => (
+            {shownProducts.map((p) => (
               <button
                 key={p}
                 type="button"
@@ -267,17 +392,42 @@ export function AddSale({ query }: { query: URLSearchParams }) {
                 onClick={() => {
                   setProduct(p);
                   setSlotKey(null);
+                  setPrice(null);
                 }}
               >
                 {p}
               </button>
             ))}
+            {!allProducts && (
+              <button type="button" className="btn" style={{ minHeight: 48, padding: "4px 6px", fontSize: 13, borderStyle: "dashed", boxShadow: "none" }} onClick={() => setAllProducts(true)}>
+                <Icon name="plus" size={16} />
+                آخر
+              </button>
+            )}
           </div>
+          {allProducts && (
+            <div className="field" style={{ marginTop: 10 }}>
+              <label htmlFor="other" className="small muted">
+                ما لقيتوش؟ اكتب الاسم
+              </label>
+              <input
+                id="other"
+                className="input"
+                dir="auto"
+                placeholder="مثلاً Duolingo"
+                onChange={(e) => {
+                  setProduct(e.target.value.trim() || "Netflix");
+                  setSlotKey(null);
+                  setPrice(null);
+                }}
+              />
+            </div>
+          )}
         </fieldset>
 
         <fieldset>
           <legend className="legend">المدة</legend>
-          <Seg options={monthOptions.map((m) => ({ value: m, label: monthsLabel(m) }))} value={months} onChange={setMonths} />
+          <Seg options={monthOptions.map((m) => ({ value: m, label: monthsLabel(m) }))} value={months} onChange={(m) => (setMonths(m), setPrice(null))} />
         </fieldset>
 
         <fieldset>
@@ -301,7 +451,41 @@ export function AddSale({ query }: { query: URLSearchParams }) {
           )}
         </fieldset>
 
-        {slots.length > 0 && (
+        {fresh && freshAccount && (
+          <fieldset>
+            <legend className="legend">حساب جديد</legend>
+            <div className="box pad col" style={{ gap: 10, background: "var(--lilac)" }}>
+              <span className="b" style={{ lineHeight: 1.6, overflowWrap: "anywhere" }}>
+                {freshAccount.label} · <span dir="ltr">{fresh.email}</span>
+              </span>
+              <span className="small b">يتسجّل مع هذي البيعة: يبدا اليوم، 30 يوم، {freshAccount.profiles === 1 ? "بلا بروفايلات" : `${freshAccount.profiles} بروفايلات`}.</span>
+              <div className="grid2">
+                {freshAccount.profiles > 1 && (
+                  <div className="field">
+                    <label htmlFor="fr-prof">البروفايل تاع الزبون</label>
+                    <input id="fr-prof" className="input" type="number" inputMode="numeric" min={1} max={20} value={fresh.profile ?? ""} onChange={(e) => setFresh({ ...fresh, profile: Math.min(20, Number(e.target.value)) || null })} />
+                  </div>
+                )}
+                <div className="field">
+                  <label htmlFor="fr-cost">بشحال شريتو (دج)</label>
+                  <input id="fr-cost" className="input" inputMode="numeric" value={fresh.cost} onChange={(e) => setFresh({ ...fresh, cost: e.target.value })} />
+                </div>
+              </div>
+              <button type="button" className="btn" onClick={() => setFresh(null)}>
+                لا، ماشي حساب جديد
+              </button>
+            </div>
+          </fieldset>
+        )}
+
+        {!fresh && slots.length === 0 && !editSub && (
+          <button type="button" className="btn" style={{ borderStyle: "dashed", boxShadow: "none" }} onClick={() => setAccountForm(true)}>
+            <Icon name="plus" size={18} />
+            زيد حساب <span dir="ltr">{product}</span> (إذا عندو إيميل)
+          </button>
+        )}
+
+        {!fresh && slots.length > 0 && (
           <fieldset>
             <legend className="legend">الحساب والبروفايل</legend>
             <div className="col" style={{ gap: 8 }}>
@@ -342,6 +526,12 @@ export function AddSale({ query }: { query: URLSearchParams }) {
                     </option>
                   ))}
                 </select>
+              )}
+              {!editSub && (
+                <button type="button" className="btn-plain" style={{ alignSelf: "flex-start", paddingInline: 0 }} onClick={() => setAccountForm(true)}>
+                  <Icon name="plus" size={16} />
+                  شريت حساب جديد؟ زيدو هنا
+                </button>
               )}
               {sharedWith.length > 0 && (
                 <span className="small b" style={{ padding: "8px 10px", background: "var(--lilac)", border: "2px solid var(--ink)", lineHeight: 1.6 }}>
@@ -390,7 +580,7 @@ export function AddSale({ query }: { query: URLSearchParams }) {
         <div className="grid2" style={{ gap: 10, alignItems: "end" }}>
           <div className="field">
             <label htmlFor="price">السعر (دج)</label>
-            <input id="price" className="input" inputMode="numeric" placeholder="مثلاً 1000" value={price} onChange={(e) => setPrice(e.target.value)} />
+            <input id="price" className="input" inputMode="numeric" placeholder="مثلاً 1000" value={priceText} onChange={(e) => setPrice(e.target.value)} />
           </div>
           <Seg
             options={[
@@ -402,7 +592,14 @@ export function AddSale({ query }: { query: URLSearchParams }) {
           />
         </div>
 
-        {!fixedClient && (
+        {usual != null && toPrice(priceText) !== usual && (
+          <button type="button" className="btn-plain" style={{ alignSelf: "flex-start", padding: 0, marginTop: -10 }} onClick={() => setPrice(String(usual))}>
+            <Icon name="tag" size={16} />
+            السعر المعتاد: {money(usual)}، اضغط باش تحطو
+          </button>
+        )}
+
+        {!fixedClient && !known && (
           <fieldset>
             <legend className="legend">منين جا الزبون</legend>
             <div className="row wrap" style={{ gap: 8 }}>
@@ -455,6 +652,11 @@ export function AddSale({ query }: { query: URLSearchParams }) {
 
       <div className="col" style={{ padding: "20px 16px 28px", gap: 10 }}>
         {err && <p className="err">{err}</p>}
+        {twin && (
+          <span className="small b" style={{ padding: "8px 10px", background: "var(--coral)", border: "2px solid var(--ink)", lineHeight: 1.6 }}>
+            رد بالك: {clientName(known)} عندو من قبل بيعة <span dir="ltr">{product}</span> في نفس النهار{twin.profile ? ` (بروفايل ${twin.profile})` : ""}. كمّل غير إذا شرا بروفايل آخر.
+          </span>
+        )}
         <button
           type="button"
           className="btn btn-y btn-big"
@@ -490,6 +692,7 @@ export function AddSale({ query }: { query: URLSearchParams }) {
           إلغاء
         </a>
       </div>
+      {accountForm && <AccountForm product={product} onClose={() => setAccountForm(false)} />}
     </div>
   );
 }

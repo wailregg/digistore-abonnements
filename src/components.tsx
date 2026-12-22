@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { Account, Client, Sub } from "./lib/types";
 import { contact } from "./lib/contact";
 import { daysLabel, diffDays, fmtLong, fmtShort, today } from "./lib/dates";
-import { ACCOUNT_DAYS, accountEnd, clientName, daysLeft, nextMove, toneOf } from "./lib/logic";
+import { ACCOUNT_DAYS, accountEnd, clientName, daysLeft, newAccountShape, nextLabel, nextMove, toneOf } from "./lib/logic";
 import { displayPhone, isHandle, waPickLink } from "./lib/phone";
 import { useStore } from "./lib/store";
 import { copyText, Icon, Phone, Sheet, ToneChip } from "./ui";
@@ -137,16 +137,18 @@ export function AccountEndBox({ activated, days }: { activated: string; days: nu
 /** Add or edit a shared account (Netflix etc.). */
 export function AccountForm({ product, account, onClose }: { product: string; account?: Account; onClose: () => void }) {
   const { data, add, update, toast } = useStore();
-  const count = data.accounts.filter((a) => a.product === product).length;
-  const [label, setLabel] = useState(account?.label ?? `حساب ${count + 1}`);
+  const label0 = nextLabel(data.accounts, product);
+  const like = newAccountShape(data, product);
+  const [label, setLabel] = useState(account?.label ?? label0);
   const [email, setEmail] = useState(account?.email ?? "");
   const [password, setPassword] = useState(account?.password ?? "");
-  const [profiles, setProfiles] = useState(account?.profiles ?? 5);
-  const [limit, setLimit] = useState(account?.device_limit ?? data.settings.default_device_limit);
+  const [profiles, setProfiles] = useState(account?.profiles ?? like.profiles);
+  const [limit, setLimit] = useState(account?.device_limit ?? like.device_limit);
   // A new account starts counting the day it is added; an old one keeps its date.
   const [activated, setActivated] = useState(account ? account.activated_on ?? "" : today());
   const [days, setDays] = useState(account?.days ?? ACCOUNT_DAYS);
   const [note, setNote] = useState(account?.note ?? "");
+  const [cost, setCost] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function save() {
@@ -155,7 +157,7 @@ export function AccountForm({ product, account, onClose }: { product: string; ac
       const len = Math.min(366, Math.max(1, days || ACCOUNT_DAYS));
       const row = {
         product,
-        label: label.trim() || `حساب ${count + 1}`,
+        label: label.trim() || label0,
         email: email.trim(),
         password,
         profiles: Math.min(20, Math.max(1, profiles)),
@@ -166,12 +168,17 @@ export function AccountForm({ product, account, onClose }: { product: string; ac
         note,
       };
       if (account) await update("accounts", account.id, row);
-      else
-        await add("accounts", [
-          { ...row, id: crypto.randomUUID(), archived: false, created_at: new Date().toISOString() },
-        ]);
+      else {
+        const id = crypto.randomUUID();
+        const created_at = new Date().toISOString();
+        await add("accounts", [{ ...row, id, archived: false, created_at }]);
+        const amount = Number(cost.replace(/[^\d]/g, "")) || 0;
+        if (amount > 0) await add("expenses", [{ id: crypto.randomUUID(), date: activated || today(), amount, account_id: id, note: `شراء ${row.label}`, created_at }]);
+      }
       toast("تسجّل الحساب");
       onClose();
+    } catch {
+      /* the store already said why */
     } finally {
       setBusy(false);
     }
@@ -186,6 +193,11 @@ export function AccountForm({ product, account, onClose }: { product: string; ac
       <div className="field">
         <label htmlFor="af-email">إيميل الحساب</label>
         <input id="af-email" className="input" dir="ltr" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        {!account && email && data.accounts.some((a) => a.email.trim().toLowerCase() === email.trim().toLowerCase()) && (
+          <span className="small b" style={{ color: "#b3261e" }}>
+            هذا الإيميل راه مسجّل من قبل.
+          </span>
+        )}
       </div>
       <div className="field">
         <label htmlFor="af-pass">كلمة السر تاع الحساب</label>
@@ -212,6 +224,14 @@ export function AccountForm({ product, account, onClose }: { product: string; ac
         </div>
       </div>
       <AccountEndBox activated={activated} days={days} />
+      {!account && (
+        <div className="field">
+          <label htmlFor="af-cost">
+            بشحال شريتو (دج) <span className="muted b">(باش يتحسب الربح)</span>
+          </label>
+          <input id="af-cost" className="input" inputMode="numeric" value={cost} onChange={(e) => setCost(e.target.value)} />
+        </div>
+      )}
       <div className="field">
         <label htmlFor="af-note">ملاحظة</label>
         <textarea id="af-note" className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />

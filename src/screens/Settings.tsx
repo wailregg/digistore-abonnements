@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useStore } from "../lib/store";
-import { DEMO, sb } from "../lib/backend";
+import { DEMO, listSnapshots, loadSnapshot, sb } from "../lib/backend";
 import { TEMPLATE_INFO } from "../lib/logic";
 import type { TemplateKey } from "../lib/types";
 import { downloadBackup, downloadFullBackup, lastBackup, planRestore } from "../lib/backup";
@@ -16,16 +16,37 @@ export function SettingsScreen() {
   const [limit, setLimit] = useState(data.settings.default_device_limit);
   const [backupAt, setBackupAt] = useState(lastBackup());
   const [newPass, setNewPass] = useState("");
+  const [days, setDays] = useState<string[]>([]);
+  const [day, setDay] = useState("");
+  useEffect(() => {
+    listSnapshots()
+      .then(setDays)
+      .catch(() => undefined);
+  }, []);
 
   /** Puts back only what is missing: nothing already in the app is changed or deleted. */
-  async function restore(file: File | undefined) {
+  async function restoreFile(file: File | undefined) {
     if (!file) return;
-    let plan: ReturnType<typeof planRestore> = null;
+    let content: unknown = null;
     try {
-      plan = planRestore(JSON.parse(await file.text()), data);
+      content = JSON.parse(await file.text());
     } catch {
       /* not a backup file */
     }
+    await restore(content);
+  }
+
+  async function restoreDay() {
+    try {
+      const saved = await loadSnapshot(day);
+      await restore({ app: "digistore-abonnements", data: saved });
+    } catch {
+      toast("ما قدرتش نجيب هذي النسخة");
+    }
+  }
+
+  async function restore(content: unknown) {
+    const plan = planRestore(content, data);
     if (!plan) return toast("هذا الملف ماشي نسخة كاملة تاع البرنامج");
     const { clients, accounts, subs, expenses } = plan;
     if (clients.length + accounts.length + subs.length + expenses.length === 0) return toast("ما ناقص والو، كلش موجود");
@@ -64,12 +85,15 @@ export function SettingsScreen() {
         <h2>الرسائل الجاهزة</h2>
         <span className="small muted">الكلمات بين {"{ }"} تتعمّر وحدها بمعلومات الزبون:</span>
         <div className="row wrap" style={{ gap: 6 }}>
-          {["{الاسم}", "{الاشتراك}", "{النهاية}", "{الإيميل}", "{البروفايل}", "{كلمة السر}"].map((t) => (
+          {["{الاسم}", "{الاشتراك}", "{النهاية}", "{الإيميل}", "{كلمة السر}", "{البروفايل}", "{الكود}"].map((t) => (
             <span key={t} className="chip" style={{ background: "var(--lilac)" }}>
               {t}
             </span>
           ))}
         </div>
+        <span className="small muted" style={{ lineHeight: 1.7 }}>
+          {"{الكود}"} هو كود البروفايل كيما تديرو ديما: 1111 لبروفايل 1، 4444 لبروفايل 4. السطر اللي ما عندو باش يتعمّر ما يبانش في الرسالة.
+        </span>
         <div className="box divide">
           {TEMPLATE_INFO.map(({ key, title, hint }) => {
             const isOpen = open === key;
@@ -114,7 +138,29 @@ export function SettingsScreen() {
       <section className="sec" aria-label="التذكير والحسابات">
         <h2>التذكير والحسابات</h2>
         <div className="box divide">
-          <Line title="وقتاش يطلع التذكير" sub="نهار النهاية برك، في الصفحة الرئيسية" right={<span className="chip" style={{ background: "var(--yellow)" }}>نهار النهاية</span>} />
+          <a className="row between" href="#/prices" style={{ minHeight: 60, padding: "8px 12px" }}>
+            <span className="col">
+              <span className="b" style={{ fontSize: 15 }}>
+                الأسعار تاعك
+              </span>
+              <span className="small muted">السعر يتعمّر وحدو كي تسجّل بيعة</span>
+            </span>
+            <Icon name="chevron" />
+          </a>
+          <div className="col" style={{ padding: "10px 12px", gap: 8 }}>
+            <span className="b" style={{ fontSize: 15 }}>
+              وقتاش يطلع التذكير
+            </span>
+            <Seg
+              options={[
+                { value: 0, label: "نهار النهاية" },
+                { value: 1, label: "نهار قبل" },
+                { value: 2, label: "يومين قبل" },
+              ]}
+              value={data.settings.remind_before}
+              onChange={(n) => void setSetting("remind_before", n).then(() => toast("تسجّل"), () => undefined)}
+            />
+          </div>
           <Line title="المدة" sub="شهر = 30 يوم بالضبط" right={<span className="chip">30 يوم</span>} />
           <div className="col" style={{ padding: "10px 12px", gap: 8 }}>
             <span className="b" style={{ fontSize: 15 }}>
@@ -196,7 +242,7 @@ export function SettingsScreen() {
             نسخة احتياطية
           </span>
           <span className="small muted">
-            {backupAt ? `آخر وحدة: ${fmtFull(backupAt)}` : "ما نزّلت حتى نسخة مازال"} · الكاملة فيها كلش: الزبائن، الحسابات، الاشتراكات، المصاريف والرسائل. نزّلها كل أسبوع.
+            {backupAt ? `آخر وحدة: ${fmtFull(backupAt)}` : "ما نزّلت حتى نسخة مازال"} · الكاملة فيها كلش: الزبائن، الحسابات، الاشتراكات، المصاريف والرسائل. نزّلها كل زوج سمانات.
           </span>
           <button
             className="btn btn-y"
@@ -221,12 +267,44 @@ export function SettingsScreen() {
               accept="application/json,.json"
               style={{ position: "absolute", opacity: 0, width: 1, height: 1 }}
               onChange={(e) => {
-                void restore(e.target.files?.[0]);
+                void restoreFile(e.target.files?.[0]);
                 e.target.value = "";
               }}
             />
           </label>
         </div>
+        <a className="box row between" href="#/history" style={{ minHeight: 60, padding: "8px 12px" }}>
+          <span className="col">
+            <span className="b" style={{ fontSize: 15 }}>
+              سجل التغييرات
+            </span>
+            <span className="small muted">واش تزاد، تبدّل ولا تمسح. إذا غلطت، ترجّعو من هنا</span>
+          </span>
+          <Icon name="undo" />
+        </a>
+        {days.length > 0 && (
+          <div className="box pad col" style={{ gap: 8 }}>
+            <span className="b" style={{ fontSize: 15 }}>
+              النسخ اللي يديرهم البرنامج وحدو
+            </span>
+            <span className="small muted" style={{ lineHeight: 1.6 }}>
+              نسخة كل نهار تحل فيه البرنامج، تبقى 60 يوم. ترجّع غير الحاجة الناقصة، والموجود ما يتبدّلش.
+            </span>
+            <div className="row">
+              <select className="input grow" aria-label="نهار النسخة" value={day} onChange={(e) => setDay(e.target.value)}>
+                <option value="">اختار النهار…</option>
+                {days.map((d) => (
+                  <option key={d} value={d}>
+                    {fmtFull(d)}
+                  </option>
+                ))}
+              </select>
+              <button className="btn" disabled={!day} onClick={() => void restoreDay()}>
+                رجّع الناقص
+              </button>
+            </div>
+          </div>
+        )}
         <a className="box row between" href="#/import" style={{ minHeight: 60, padding: "8px 12px" }}>
           <span className="col">
             <span className="b" style={{ fontSize: 15 }}>

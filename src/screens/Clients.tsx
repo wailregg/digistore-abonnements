@@ -1,30 +1,38 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../lib/store";
 import { daysLabel, fmtShort, today } from "../lib/dates";
-import { PRODUCTS, TONE_BG, accountLife, clientName, currentSubs, daysLeft, devicesUsed, isActive, toneOf } from "../lib/logic";
+import { TONE_BG, productsOf, accountLife, clientName, currentSubs, daysLeft, devicesUsed, isActive, toneOf } from "../lib/logic";
 import { searchKey } from "../lib/phone";
 import type { Sub } from "../lib/types";
 import { AccountForm, SubRow } from "../components";
 import { Icon, Nav, ProductChip } from "../ui";
 
-export function Clients({ product }: { product?: string }) {
+export function Clients({ product, focusSearch }: { product?: string; focusSearch?: boolean }) {
   const { data } = useStore();
   const now = today();
   const [q, setQ] = useState("");
-  const [prod, setProd] = useState(product && PRODUCTS.includes(product as never) ? product : "Netflix");
+  const [prod, setProd] = useState(product || "Netflix");
   const [newAccount, setNewAccount] = useState(false);
 
   const cur = useMemo(() => currentSubs(data.subs), [data.subs]);
-  const visible = (s: Sub) => daysLeft(s, now) >= -30;
+  const visible = (s: Sub) => isActive(s, now) || (daysLeft(s, now) >= -30 && !s.closed_on);
   const clients = useMemo(() => new Map(data.clients.map((c) => [c.id, c])), [data.clients]);
 
   const key = searchKey(q);
   const results = useMemo(() => {
     if (!key) return [];
     return data.clients
-      .filter((c) => (/^[\d]+$/.test(key) ? c.phone.includes(key) : c.phone.toLowerCase().includes(key) || c.name.toLowerCase().includes(key)))
+      .filter((c) =>
+        /^[\d]+$/.test(key)
+          ? c.phone.includes(key)
+          : c.phone.toLowerCase().includes(key) || c.name.toLowerCase().includes(key) || c.note.toLowerCase().includes(key),
+      )
       .slice(0, 50);
   }, [key, data.clients]);
+  // The e-mail of an account, pasted from a client's message.
+  const foundAccounts = key.length >= 3 && !/^\d+$/.test(key) ? data.accounts.filter((a) => a.email.toLowerCase().includes(key) || a.note.toLowerCase().includes(key)).slice(0, 10) : [];
+  const { used, rest } = useMemo(() => productsOf(data), [data]);
+  const products = [...used, ...rest];
 
   const counts = new Map<string, number>();
   for (const s of cur) if (isActive(s, now)) counts.set(s.product, (counts.get(s.product) ?? 0) + 1);
@@ -49,7 +57,7 @@ export function Clients({ product }: { product?: string }) {
           </a>
         </div>
         <div className="field">
-          <label htmlFor="q">ابحث بالرقم ولا بالاسم (في كل الاشتراكات)</label>
+          <label htmlFor="q">ابحث بالرقم، بالاسم ولا بإيميل الحساب</label>
           <div className="row box" style={{ padding: "0 12px", minHeight: 52, gap: 8 }}>
             <Icon name="search" stroke={2.4} />
             <input
@@ -58,6 +66,7 @@ export function Clients({ product }: { product?: string }) {
               className="grow"
               style={{ border: 0, outline: "none", background: "transparent", fontSize: 16, fontWeight: 700, minHeight: 48 }}
               placeholder="الصق الرقم من واتساب ولا اكتب الاسم"
+              autoFocus={focusSearch}
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -70,8 +79,23 @@ export function Clients({ product }: { product?: string }) {
 
       {key ? (
         <section className="sec" aria-label="نتائج البحث" style={{ paddingBottom: 24 }}>
-          <span className="bb">{results.length ? `لقيت ${results.length}` : "ما لقيت حتى واحد بهذا الرقم ولا الاسم"}</span>
-          {results.length === 0 && (
+          <span className="bb">{results.length + foundAccounts.length ? `لقيت ${results.length + foundAccounts.length}` : "ما لقيت والو بهذا الرقم ولا الاسم"}</span>
+          {foundAccounts.map((a) => (
+            <a key={a.id} href={`#/account/${a.id}`} className="box row" style={{ minHeight: 58, padding: "8px 12px" }}>
+              <ProductChip product={a.product} small />
+              <span className="col grow">
+                <span className="b">
+                  {a.label}
+                  {a.archived ? " (مخبي)" : ""}
+                </span>
+                <span dir="ltr" className="small muted phone">
+                  {a.email}
+                </span>
+              </span>
+              <Icon name="chevron" />
+            </a>
+          ))}
+          {results.length === 0 && foundAccounts.length === 0 && (
             <a className="btn btn-y" href={`#/add?phone=${encodeURIComponent(q)}`}>
               <Icon name="plus" size={18} />
               سجّلو زبون جديد
@@ -105,7 +129,7 @@ export function Clients({ product }: { product?: string }) {
         <>
           <section className="sec" aria-label="الاشتراكات">
             <div className="chips">
-              {PRODUCTS.map((p) => (
+              {products.map((p) => (
                 <button key={p} type="button" aria-pressed={p === prod} onClick={() => setProd(p)}>
                   <span dir="ltr">{p}</span>
                   <span className="count">{counts.get(p) ?? 0}</span>
@@ -178,6 +202,13 @@ export function Clients({ product }: { product?: string }) {
                       </>
                     )}
                   </a>
+                  {life && life.left <= 3 && beyond > 0 && (
+                    <a href={`#/move/${a.id}`} className="row b" style={{ minHeight: 48, padding: "6px 12px", background: "var(--coral)", borderTop: "2px solid var(--ink)", fontSize: 14 }}>
+                      <Icon name="swap" size={18} />
+                      <span className="grow">انقل {beyond === 1 ? "الزبون" : `${beyond} زبائن`} لحساب آخر</span>
+                      <Icon name="chevron" size={16} />
+                    </a>
+                  )}
                   {Array.from({ length: a.profiles }, (_, i) => i + 1).map((p) => {
                     const inProfile = productSubs.filter((s) => s.account_id === a.id && s.profile === p);
                     const activeOnes = inProfile.filter((s) => isActive(s, now));

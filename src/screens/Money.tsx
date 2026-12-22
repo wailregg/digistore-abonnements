@@ -1,15 +1,19 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../lib/store";
-import { fmtShort, monthKey, monthLabel, shiftMonth, today } from "../lib/dates";
-import { clientName, fillTemplate, money, renewalCount, replacements, uid } from "../lib/logic";
+import { fmtShort, monthKey, monthLabel, monthsLabel, shiftMonth, today } from "../lib/dates";
+import { clientName, count, fillTemplate, listPrice, money, renewalCount, replacements, uid } from "../lib/logic";
 import { contact } from "../lib/contact";
-import { copyText, Icon, Nav, Sheet } from "../ui";
+import type { Sub } from "../lib/types";
+import { toPrice } from "../sheets";
+import { copyText, Icon, Nav, ProductChip, Sheet } from "../ui";
 
-export function Money() {
+export function Money({ fill }: { fill?: boolean }) {
   const { data, update, toast } = useStore();
   const now = today();
   const [month, setMonth] = useState(monthKey(now));
   const [addExpense, setAddExpense] = useState(false);
+  const [fillPrices, setFillPrices] = useState(!!fill);
+  const [fillCosts, setFillCosts] = useState(false);
   const clients = new Map(data.clients.map((c) => [c.id, c]));
   const accounts = new Map(data.accounts.map((a) => [a.id, a]));
 
@@ -50,7 +54,18 @@ export function Money() {
       .map((c) => ({ c, n: renewalCount(c.id, data.subs) }))
       .filter((x) => x.n >= 3)
       .sort((a, b) => b.n - a.n);
+    const costed = new Set(data.expenses.map((e) => e.account_id));
+    const months = Array.from({ length: 6 }, (_, i) => shiftMonth(monthKey(now), i - 5)).map((m) => ({
+      m,
+      n: data.subs.filter((s) => s.paid && monthKey(s.start_date) === m).reduce((n, s) => n + (s.price ?? 0), 0),
+      sales: data.subs.filter((s) => monthKey(s.start_date) === m).length,
+    }));
     return {
+      months: months.filter((x, i) => x.sales > 0 || months.slice(0, i).some((y) => y.sales > 0)),
+      noPrice: inMonth.filter((s) => s.price == null).length,
+      noPriceAll: data.subs.filter((s) => s.price == null).length,
+      noCost: data.accounts.filter((a) => a.activated_on && monthKey(a.activated_on) === month && !costed.has(a.id)).length,
+      noCostAll: data.accounts.filter((a) => !costed.has(a.id)).length,
       count: inMonth.length,
       revenue,
       costs,
@@ -95,6 +110,30 @@ export function Money() {
           <span style={{ fontSize: 38, lineHeight: 1.2, fontWeight: 900 }}>{money(v.profit)}</span>
           <span className="small">الدراهم اللي خلّصوها ناقص واش صرفت على الحسابات</span>
         </div>
+        {(v.noPrice > 0 || v.noCost > 0) && (
+          <div className="box pad col" style={{ gap: 10, background: "var(--yellow)" }}>
+            <span className="b" style={{ lineHeight: 1.6 }}>
+              هذا الرقم ماشي صحيح مازال:{" "}
+              {[v.noPrice > 0 ? `${count(v.noPrice, "بيعة وحدة", "بيعات", "بيعة")} بلا سعر` : "", v.noCost > 0 ? `${count(v.noCost, "حساب واحد", "حسابات", "حساب")} ما قلتش بشحال شريت` : ""].filter(Boolean).join("، و")}.
+            </span>
+          </div>
+        )}
+        {(v.noPriceAll > 0 || v.noCostAll > 0) && (
+          <div className="grid2">
+            {v.noPriceAll > 0 && (
+              <button className="btn btn-y" onClick={() => setFillPrices(true)}>
+                <Icon name="tag" size={18} />
+                عمّر الأسعار · {v.noPriceAll}
+              </button>
+            )}
+            {v.noCostAll > 0 && (
+              <button className="btn" onClick={() => setFillCosts(true)}>
+                <Icon name="cash" size={18} />
+                ثمن الحسابات · {v.noCostAll}
+              </button>
+            )}
+          </div>
+        )}
         <div className="stats">
           <div className="stat" style={{ background: "var(--white)", cursor: "default" }}>
             <span className="b" style={{ fontSize: 13 }}>
@@ -103,7 +142,7 @@ export function Money() {
             <span className="bb" style={{ fontSize: 22 }}>
               {money(v.revenue)}
             </span>
-            <span className="small muted">{v.count} بيعة وتجديد</span>
+            <span className="small muted">{count(v.count, "بيعة وحدة", "بيعات", "بيعة")} مع التجديدات</span>
           </div>
           <div className="stat" style={{ background: "var(--white)", cursor: "default" }}>
             <span className="b" style={{ fontSize: 13 }}>
@@ -118,6 +157,17 @@ export function Money() {
           </div>
         </div>
       </section>
+
+      {v.months.length > 1 && (
+        <section className="sec" aria-label="شهر بشهر">
+          <h2>دخلّك شهر بشهر</h2>
+          <div className="box pad col" style={{ gap: 10 }}>
+            {v.months.map(({ m, n, sales }) => (
+              <Bar key={m} label={`${monthLabel(m)} · ${count(sales, "بيعة وحدة", "بيعات", "بيعة")}`} value={money(n)} pct={(n / Math.max(1, ...v.months.map((x) => x.n))) * 100} color={m === month ? "var(--yellow)" : "var(--mint)"} />
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="sec" aria-label="ما خلّصوش">
         <h2>ما خلّصوش · {v.unpaid.length}</h2>
@@ -175,7 +225,7 @@ export function Money() {
         <div className="box pad col" style={{ gap: 10 }}>
           {v.sources.length === 0 && <span className="small">ما كاين حتى زبون جديد هذا الشهر.</span>}
           {v.sources.map(([s, n]) => (
-            <Bar key={s} label={s} value={`${n} زبون`} pct={(n / maxSrc) * 100} color="var(--mint)" />
+            <Bar key={s} label={s} value={count(n, "زبون واحد", "زبائن", "زبون")} pct={(n / maxSrc) * 100} color="var(--mint)" />
           ))}
         </div>
       </section>
@@ -186,7 +236,7 @@ export function Money() {
             <span style={{ color: "var(--yellow)" }}>
               <Icon name="star" size={22} />
             </span>
-            {v.loyal.length} زبائن أوفياء (3 تجديدات ولا كثر)
+            {v.loyal.length === 0 ? "ما كاين حتى زبون وفي مازال" : v.loyal.length === 1 ? "زبون وفي واحد" : `${v.loyal.length} زبائن أوفياء`} (3 تجديدات ولا كثر)
           </span>
           {v.ended > 0 && (
             <span className="small muted">
@@ -202,6 +252,8 @@ export function Money() {
         </div>
       </section>
 
+      {fillPrices && <FillPrices onClose={() => setFillPrices(false)} />}
+      {fillCosts && <FillCosts onClose={() => setFillCosts(false)} />}
       {addExpense && <ExpenseForm onClose={() => setAddExpense(false)} />}
       <Nav active="money" />
     </div>
@@ -268,6 +320,108 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
       >
         سجّل
       </button>
+    </Sheet>
+  );
+}
+
+/** Sales with no price, grouped by what should have cost the same. He checks each price, then saves the group. */
+function FillPrices({ onClose }: { onClose: () => void }) {
+  const { data, updateMany, toast } = useStore();
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState("");
+  const groups = useMemo(() => {
+    const m = new Map<string, Sub[]>();
+    for (const s of data.subs) {
+      if (s.price != null) continue;
+      const k = [monthKey(s.start_date), s.product, s.months, s.devices].join("|");
+      m.set(k, [...(m.get(k) ?? []), s]);
+    }
+    return [...m.entries()].map(([k, subs]) => ({ k, subs })).sort((a, b) => b.k.slice(0, 7).localeCompare(a.k.slice(0, 7)) || b.subs.length - a.subs.length);
+  }, [data.subs]);
+  const clients = new Map(data.clients.map((c) => [c.id, c]));
+  return (
+    <Sheet title="بيعات بلا سعر" onClose={onClose}>
+      <span className="small b" style={{ lineHeight: 1.7 }}>
+        حطينا السعر المعتاد تاع اليوم. إذا كنت تبيع بسعر آخر هذاك الشهر، بدّلو قبل ما تسجّل. إذا كل واحد بسعر، ادخل للبطاقة تاعو.
+      </span>
+      {groups.length === 0 && <div className="empty">كامل عندهم السعر.</div>}
+      {groups.map(({ k, subs }) => {
+        const s = subs[0];
+        const usual = listPrice(data.settings, s.product, s.months, s.devices);
+        const text = draft[k] ?? (usual != null ? String(usual) : "");
+        const n = toPrice(text);
+        return (
+          <div key={k} className="box pad col" style={{ gap: 8 }}>
+            <div className="row between">
+              <ProductChip product={s.product} />
+              <span className="small b">
+                {monthLabel(monthKey(s.start_date))} · {monthsLabel(s.months)}
+                {s.devices > 1 ? ` · ×${s.devices}` : ""}
+              </span>
+            </div>
+            <span className="small muted" style={{ lineHeight: 1.6 }}>
+              {count(subs.length, "بيعة وحدة", "بيعات", "بيعة")}: {subs.slice(0, 4).map((x) => clientName(clients.get(x.client_id))).join("، ")}
+              {subs.length > 4 ? "…" : ""}
+            </span>
+            <div className="row">
+              <input className="input grow" inputMode="numeric" aria-label={`سعر ${s.product} ${monthsLabel(s.months)}`} placeholder="السعر" value={text} onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.value }))} />
+              <button
+                className="btn btn-y"
+                disabled={n == null || busy === k}
+                onClick={() => {
+                  setBusy(k);
+                  void updateMany("subscriptions", subs.map((x) => x.id), { price: n })
+                    .then(() => toast(`تسجّل السعر لـ ${subs.length}`), () => undefined)
+                    .finally(() => setBusy(""));
+                }}
+              >
+                سجّل{subs.length > 1 ? ` لـ ${subs.length}` : ""}
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </Sheet>
+  );
+}
+
+/** What each account cost him at the supplier. */
+function FillCosts({ onClose }: { onClose: () => void }) {
+  const { data, add, toast } = useStore();
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const costed = new Set(data.expenses.map((e) => e.account_id));
+  const list = data.accounts.filter((a) => !costed.has(a.id)).sort((a, b) => (b.activated_on ?? "").localeCompare(a.activated_on ?? ""));
+  return (
+    <Sheet title="بشحال شريت كل حساب" onClose={onClose}>
+      {list.length === 0 && <div className="empty">كامل عندهم الثمن.</div>}
+      {list.map((a) => {
+        const n = toPrice(draft[a.id] ?? "");
+        return (
+          <div key={a.id} className="box pad col" style={{ gap: 8 }}>
+            <div className="row between">
+              <span className="b">
+                <span dir="ltr">{a.product}</span> · {a.label}
+              </span>
+              <span className="small muted">{a.activated_on ? `تفعّل ${fmtShort(a.activated_on)}` : ""}</span>
+            </div>
+            <div className="row">
+              <input className="input grow" inputMode="numeric" aria-label={`ثمن ${a.product} ${a.label}`} placeholder="شحال (دج)" value={draft[a.id] ?? ""} onChange={(e) => setDraft((d) => ({ ...d, [a.id]: e.target.value }))} />
+              <button
+                className="btn btn-y"
+                disabled={!n}
+                onClick={() =>
+                  void add("expenses", [{ id: uid(), date: a.activated_on ?? today(), amount: n!, account_id: a.id, note: `شراء ${a.label}`, created_at: new Date().toISOString() }]).then(
+                    () => toast("تسجّل"),
+                    () => undefined,
+                  )
+                }
+              >
+                سجّل
+              </button>
+            </div>
+          </div>
+        );
+      })}
     </Sheet>
   );
 }
